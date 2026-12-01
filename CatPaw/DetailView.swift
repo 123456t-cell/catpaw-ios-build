@@ -189,6 +189,11 @@ struct DetailView: View {
 
     private func play(ep: Episode) async {
         guard let site = site else { return }
+        // 苹果CMS 源里有些线路给的是网页解析页，播放器打不开
+        if site.key.hasPrefix("cms_"), !Episode.isMediaURL(ep.raw) {
+            resolveError = "这条线路给的是网页解析地址，不是视频直链，换上面标 m3u8 的线路试试"
+            return
+        }
         resolvingEp = ep.title
         defer { resolvingEp = nil }
         do {
