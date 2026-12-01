@@ -69,7 +69,8 @@ final class APIClient {
     // MARK: - 接口
 
     func config() async throws -> ConfigResponse {
-        let data = try await request(base)
+        let url = base.appendingPathComponent("config")
+        let data = try await request(url)
         return try decode(ConfigResponse.self, from: data)
     }
 
