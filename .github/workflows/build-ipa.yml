@@ -1,0 +1,44 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build (no code signing)
+        run: |
+          xcodebuild \
+            -project CatPaw.xcodeproj \
+            -scheme CatPaw \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY=""
+
+      - name: Package .ipa
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/CatPaw.app"
+          test -d "$APP_PATH" || (echo "app not found" && exit 1)
+          mkdir -p Payload
+          /bin/cp -R "$APP_PATH" Payload/
+          /usr/bin/zip -qry CatPaw-unsigned.ipa Payload
+          /bin/ls -lh CatPaw-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CatPaw-unsigned-ipa
+          path: CatPaw-unsigned.ipa
+          if-no-files-found: error
