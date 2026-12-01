@@ -161,17 +161,41 @@ final class DanmakuClient {
         return (try? JSONDecoder().decode(DanmakuAnimeList.self, from: data))?.animes ?? []
     }
 
-    /// 按剧名搜集数列表
+    /// 按剧名搜集数分组
     static func episodes(_ keyword: String) async throws -> [DanmakuAnimeEpisodes] {
-        let data = try await get("/api/v2/search/episodes?anime=\(enc(keyword))")
-        return (try? JSONDecoder().decode(DanmakuEpisodeList.self, from: data))?.animes ?? []
+        let path = "/api/v2/search/episodes?anime=\(enc(keyword))"
+        do {
+            let data = try await get(path)
+            return (try? JSONDecoder().decode(DanmakuEpisodeList.self, from: data))?.animes ?? []
+        } catch {
+            // 这个接口偶尔握手超时，再给一次机会
+            let data = try await get(path, timeout: 45)
+            return (try? JSONDecoder().decode(DanmakuEpisodeList.self, from: data))?.animes ?? []
+        }
     }
 
     /// 拉某一集的全部弹幕
     static func comments(_ episodeId: Int) async throws -> [Danmaku] {
-        let data = try await get("/api/v2/comment/\(episodeId)?withRelated=true&chConvert=1", timeout: 90)
+        let path = "/api/v2/comment/\(episodeId)?withRelated=true&chConvert=1"
+        var data: Data
+        do {
+            data = try await get(path, timeout: 90)
+        } catch {
+            data = try await get(path, timeout: 90)
+        }
         let raws = (try? JSONDecoder().decode(DanmakuRawList.self, from: data))?.comments ?? []
         return raws.compactMap { Danmaku.make(from: $0) }.sorted { $0.time < $1.time }
+    }
+
+    /// 把「十万狂花入梦来(2026)【国产剧】from youku」洗成「十万狂花入梦来」
+    static func cleanTitle(_ s: String) -> String {
+        var t = s
+        if let r = t.range(of: "(?i)\\s*from\\s+\\S+", options: .regularExpression) {
+            t = String(t[..<r.lowerBound])
+        }
+        t = t.replacingOccurrences(of: "【[^】]*】", with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: "\\s*\\(\\d{4}\\)", with: "", options: .regularExpression)
+        return t.trimmingCharacters(in: .whitespaces)
     }
 
     /// 从「剧名·第01集」这类标题里拆出剧名和集号
@@ -188,15 +212,33 @@ final class DanmakuClient {
         return (s, ep)
     }
 
-    /// 播放时自动匹配弹幕：剧名搜索 → 对应集 → 弹幕
+    /// 一集弹幕：挑覆盖集号的那一组，再按序号取
+    static func resolve(_ groups: [DanmakuAnimeEpisodes], episode: Int?) async -> [Danmaku] {
+        guard !groups.isEmpty else { return [] }
+        let want = max(episode ?? 1, 1)
+        let best = groups.first { $0.count >= want } ?? groups[0]
+        let eps = best.list
+        guard !eps.isEmpty else { return [] }
+        let idx = min(max(want - 1, 0), eps.count - 1)
+        return (try? await comments(eps[idx].episodeId)) ?? []
+    }
+
+    /// 播放时自动匹配弹幕
     static func autoLoad(title: String) async -> [Danmaku] {
         let (name, ep) = guess(title)
-        guard let animes = try? await search(name), let first = animes.first else { return [] }
-        guard let groups = try? await episodes(first.animeTitle),
-              let group = groups.first,
-              let eps = group.episodes, !eps.isEmpty else { return [] }
-        var target = eps[0]
-        if let e = ep, e >= 1, e <= eps.count { target = eps[e - 1] }
-        return (try? await comments(target.episodeId)) ?? []
+
+        // 直接用剧名搜剧集——注意不能拿带年份/来源的完整标题去搜，那样一条都搜不到
+        if let groups = try? await episodes(name), !groups.isEmpty {
+            return await resolve(groups, episode: ep)
+        }
+
+        // 兜底：先搜条目，把标题洗干净再搜剧集
+        if let animes = try? await search(name), let first = animes.first {
+            let clean = cleanTitle(first.animeTitle)
+            if let groups = try? await episodes(clean), !groups.isEmpty {
+                return await resolve(groups, episode: ep)
+            }
+        }
+        return []
     }
 }

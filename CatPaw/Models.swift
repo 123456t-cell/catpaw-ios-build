@@ -279,10 +279,15 @@ struct DanmakuEpisode: Decodable, Identifiable {
     var title: String { episodeTitle ?? "第 \(episodeId) 集" }
 }
 
-struct DanmakuAnimeEpisodes: Decodable {
+struct DanmakuAnimeEpisodes: Decodable, Identifiable {
     let animeId: Int?
     let animeTitle: String?
     let episodes: [DanmakuEpisode]?
+
+    var id: Int { animeId ?? 0 }
+    var title: String { animeTitle ?? "未命名" }
+    var list: [DanmakuEpisode] { episodes ?? [] }
+    var count: Int { list.count }
 }
 
 struct DanmakuAnimeList: Decodable {

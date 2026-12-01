@@ -21,6 +21,7 @@ struct PlayerView: View {
     @State private var danmakus: [Danmaku] = []
     @State private var danmakuOn = true
     @State private var danmakuStatus: String?
+    @State private var dmHint: String?
     @State private var showPicker = false
 
     private let ticker = Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()
@@ -79,6 +80,16 @@ struct PlayerView: View {
 
             VStack {
                 topBar
+                if let hint = dmHint {
+                    Text(hint)
+                        .font(.system(size: 12))
+                        .foregroundColor(.white.opacity(0.9))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(Color.black.opacity(0.6)))
+                        .padding(.top, 6)
+                        .transition(.opacity)
+                }
                 Spacer()
                 if failed {
                     failedBlock
@@ -252,15 +263,20 @@ struct PlayerView: View {
     private func autoDanmaku() {
         guard danmakuOn, danmakus.isEmpty else { return }
         danmakuStatus = "匹配弹幕中…"
+        dmHint = "弹幕匹配中…"
         let title = item.title
         Task { @MainActor in
             let list = await DanmakuClient.autoLoad(title: title)
             if list.isEmpty {
-                danmakuStatus = "没匹配到，可手动搜索"
+                danmakuStatus = "没匹配到，点放大镜手动搜"
+                dmHint = "没匹配到弹幕，点右上角放大镜手动搜索"
             } else {
                 danmakus = list
                 danmakuStatus = "\(list.count) 条弹幕"
+                dmHint = "弹幕已加载 \(list.count) 条"
             }
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            withAnimation(.easeOut(duration: 0.2)) { dmHint = nil }
         }
     }
 
@@ -368,75 +384,107 @@ struct DanmakuPicker: View {
     var onPick: (DanmakuEpisode) -> Void
 
     @State private var keyword = ""
-    @State private var animes: [DanmakuAnime] = []
-    @State private var episodes: [DanmakuEpisode] = []
-    @State private var pickedTitle = ""
+    @State private var groups: [DanmakuAnimeEpisodes] = []
+    @State private var current: DanmakuAnimeEpisodes?
     @State private var loading = false
     @State private var err: String?
-    @State private var step = 0
     @FocusState private var focused: Bool
 
     var body: some View {
         NavigationStack {
-            List {
-                if step == 0 {
-                    Section {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 8) {
                         TextField("输入剧名，例如 十万狂花入梦来", text: $keyword)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .focused($focused)
+                            .submitLabel(.search)
+                            .onSubmit { runSearch() }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.08)))
+                            .foregroundColor(.white)
+
                         Button {
                             focused = false
                             runSearch()
                         } label: {
-                            HStack {
-                                if loading { ProgressView() }
-                                Text(loading ? "搜索中…" : "搜索弹幕")
-                            }
+                            Text("搜索")
+                                .font(.system(size: 14, weight: .semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor))
+                                .foregroundColor(.white)
                         }
+                        .buttonStyle(.plain)
                         .disabled(loading || keyword.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
 
                     if let err = err {
-                        Section { Text(err).font(.system(size: 12.5)).foregroundColor(.red) }
+                        Text(err)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.red.opacity(0.85))
                     }
 
-                    if !animes.isEmpty {
-                        Section("匹配到 \(animes.count) 个") {
-                            ForEach(animes) { a in
+                    if loading {
+                        HStack(spacing: 8) {
+                            ProgressView().tint(.white)
+                            Text("加载中…")
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    if let cur = current {
+                        HStack {
+                            Text(cur.title)
+                                .font(.system(size: 13))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Button("重新搜") { current = nil }
+                                .font(.system(size: 12))
+                                .foregroundColor(.white.opacity(0.7))
+                        }
+                        episodeGrid(cur)
+                    } else if !groups.isEmpty {
+                        VStack(spacing: 10) {
+                            ForEach(groups) { g in
                                 Button {
-                                    openEpisodes(a)
+                                    current = g
                                 } label: {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(a.animeTitle)
-                                            .font(.system(size: 14))
-                                            .foregroundColor(.primary)
-                                        Text(a.subtitle)
-                                            .font(.system(size: 11))
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(g.title)
+                                                .font(.system(size: 14))
+                                                .foregroundColor(.primary)
+                                                .lineLimit(2)
+                                            Text("共 \(g.count) 集")
+                                                .font(.system(size: 11))
+                                                .foregroundColor(.secondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12))
                                             .foregroundColor(.secondary)
                                     }
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
+                                Divider()
                             }
                         }
-                    }
-                } else {
-                    Section("《\(pickedTitle)》· 选一集") {
-                        if loading {
-                            ProgressView()
-                        }
-                        ForEach(episodes) { ep in
-                            Button(ep.title) {
-                                onPick(ep)
-                                dismiss()
-                            }
-                        }
-                    }
-                    Section {
-                        Button("返回重新搜索") { step = 0 }
+                    } else if !loading {
+                        Text("输入剧名后点搜索。同名剧会有多个版本，挑集数对得上的那个。")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                            .padding(.top, 8)
                     }
                 }
+                .padding(16)
             }
-            .navigationTitle(step == 0 ? "搜索弹幕" : "选择剧集")
+            .navigationTitle(current == nil ? "搜索弹幕" : "选择剧集")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -447,36 +495,46 @@ struct DanmakuPicker: View {
         .tint(.white)
     }
 
-    private func runSearch() {
-        let kw = keyword.trimmingCharacters(in: .whitespaces)
-        loading = true
-        err = nil
-        animes = []
-        Task { @MainActor in
-            defer { loading = false }
-            do {
-                animes = try await DanmakuClient.search(kw)
-                if animes.isEmpty { err = "没搜到，换个剧名或去掉副标题再试" }
-            } catch {
-                err = "搜索失败：\(error.localizedDescription)"
+    private func episodeGrid(_ group: DanmakuAnimeEpisodes) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
+            ForEach(group.list) { ep in
+                Button {
+                    onPick(ep)
+                    dismiss()
+                } label: {
+                    Text("第 \(epNumber(ep)) 集")
+                        .font(.system(size: 13))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
             }
         }
     }
 
-    private func openEpisodes(_ anime: DanmakuAnime) {
-        pickedTitle = anime.animeTitle
-        episodes = []
+    private func epNumber(_ ep: DanmakuEpisode) -> Int {
+        let nums = ep.title
+            .components(separatedBy: CharacterSet.decimalDigits.inverted)
+            .compactMap { Int($0) }
+        return nums.last ?? ep.episodeId
+    }
+
+    private func runSearch() {
+        let kw = keyword.trimmingCharacters(in: .whitespaces)
+        guard !kw.isEmpty else { return }
         loading = true
         err = nil
-        step = 1
+        groups = []
+        current = nil
         Task { @MainActor in
             defer { loading = false }
-            let groups = (try? await DanmakuClient.episodes(anime.animeTitle)) ?? []
-            if let first = groups.first, let eps = first.episodes, !eps.isEmpty {
-                episodes = eps
+            let list = (try? await DanmakuClient.episodes(kw)) ?? []
+            if list.isEmpty {
+                err = "没搜到这部剧的弹幕，试试只输入剧名、去掉副标题"
             } else {
-                episodes = []
-                err = "这个条目没有可用剧集"
+                groups = list
             }
         }
     }
