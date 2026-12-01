@@ -41,6 +41,17 @@ final class CMSClient {
                      forHTTPHeaderField: "User-Agent")
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw CatError.http(0) }
+        let head = String(data: data.prefix(400), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // 一堆采集站挂在 Cloudflare 后面，带 wd 的搜索会被判成人机
+        if http.statusCode == 403 || http.statusCode == 503 || head.hasPrefix("<") {
+            if head.contains("Just a moment") || head.contains("cf-") || head.lowercased().contains("cloudflare") {
+                throw CatError.decode("这个接口开了 Cloudflare 防护，拒绝了搜索请求。用下面的分类直接浏览，或换一个接口")
+            }
+            if head.hasPrefix("<") {
+                throw CatError.decode("接口返回的是网页不是数据，地址可能填错了，或者这个源要解析器才能用")
+            }
+            throw CatError.http(http.statusCode)
+        }
         guard (200..<300).contains(http.statusCode) else { throw CatError.http(http.statusCode) }
         return data
     }
