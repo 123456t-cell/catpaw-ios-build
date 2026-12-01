@@ -290,3 +290,107 @@ struct Episode: Identifiable, Hashable {
         return out
     }
 }
+
+// MARK: - 观看记录 / 搜索记录
+
+struct HistoryEntry: Codable, Identifiable, Hashable {
+    var vodId: String
+    var vodName: String
+    var vodPic: String
+    var siteAPI: String
+    var siteName: String
+    var episode: String
+    var progress: Double
+    var duration: Double
+    var updated: Date
+
+    var id: String { vodId + "@" + siteAPI }
+    var percent: Double {
+        guard duration > 0 else { return 0 }
+        return min(max(progress / duration, 0), 1)
+    }
+
+    var vod: Vod { Vod.make(id: vodId, name: vodName, pic: vodPic) }
+    var site: Site { Site(key: "cms_" + siteName, name: siteName, api: siteAPI, type: "1") }
+}
+
+enum WatchStore {
+    private static let key = "catpaw.watchHistory"
+
+    static func all() -> [HistoryEntry] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let list = try? JSONDecoder().decode([HistoryEntry].self, from: data) else { return [] }
+        return list
+    }
+
+    static func save(_ list: [HistoryEntry]) {
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    static func upsert(_ e: HistoryEntry) {
+        var list = all()
+        list.removeAll { $0.id == e.id }
+        list.insert(e, at: 0)
+        if list.count > 60 { list = Array(list.prefix(60)) }
+        save(list)
+    }
+
+    static func update(vodId: String, siteAPI: String, episode: String? = nil,
+                       progress: Double? = nil, duration: Double? = nil) {
+        var list = all()
+        guard let i = list.firstIndex(where: { $0.vodId == vodId && $0.siteAPI == siteAPI }) else { return }
+        if let ep = episode { list[i].episode = ep }
+        if let p = progress { list[i].progress = p }
+        if let d = duration { list[i].duration = d }
+        list[i].updated = Date()
+        save(list)
+    }
+
+    static func remove(_ id: String) {
+        var list = all()
+        list.removeAll { $0.id == id }
+        save(list)
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+}
+
+enum SearchStore {
+    private static let key = "catpaw.searchHistory"
+
+    static func all() -> [String] {
+        UserDefaults.standard.stringArray(forKey: key) ?? []
+    }
+
+    static func add(_ kw: String) {
+        let t = kw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        var list = all()
+        list.removeAll { $0 == t }
+        list.insert(t, at: 0)
+        if list.count > 30 { list = Array(list.prefix(30)) }
+        UserDefaults.standard.set(list, forKey: key)
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+}
+
+extension Vod {
+    /// 从观看记录里还原出一部片子（只需要 id、名字、封面就够进详情页）
+    static func make(id: String, name: String, pic: String?) -> Vod {
+        var dict: [String: Any] = ["vod_id": id, "vod_name": name]
+        if let pic = pic, !pic.isEmpty { dict["vod_pic"] = pic }
+        if let data = try? JSONSerialization.data(withJSONObject: dict),
+           let v = try? JSONDecoder().decode(Vod.self, from: data) {
+            return v
+        }
+        let fallback = Data(#"{"vod_id":"0","vod_name":"未知"}"#.utf8)
+        return try! JSONDecoder().decode(Vod.self, from: fallback)
+    }
+}

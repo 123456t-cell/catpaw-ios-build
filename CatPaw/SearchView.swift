@@ -8,6 +8,7 @@ struct SearchView: View {
     @State private var loading = false
     @State private var message: String?
     @State private var showPicker = false
+    @State private var history: [String] = []
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -15,6 +16,9 @@ struct SearchView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     searchBar
+                    if keyword.isEmpty, results.isEmpty, !history.isEmpty {
+                        historyView
+                    }
                     if loading {
                         ProgressView().tint(.white.opacity(0.5)).frame(maxWidth: .infinity).padding(.top, 40)
                     } else if let message = message {
@@ -59,7 +63,46 @@ struct SearchView: View {
             }
         }
         .tint(.white)
-        .onAppear { if site == nil { site = model.selectedSite } }
+        .onAppear {
+            if site == nil { site = model.selectedSite }
+            history = SearchStore.all()
+        }
+    }
+
+    private var historyView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("搜索记录")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.white.opacity(0.5))
+                Spacer()
+                Button("清空") {
+                    SearchStore.clear()
+                    history = []
+                }
+                .font(.system(size: 12))
+                .foregroundColor(.white.opacity(0.4))
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 8)],
+                      alignment: .leading, spacing: 8) {
+                ForEach(history, id: \.self) { kw in
+                    Button {
+                        keyword = kw
+                        Task { await run() }
+                    } label: {
+                        Text(kw)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.white.opacity(0.85))
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(Color.white.opacity(0.1)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.top, 2)
     }
 
     private var searchBar: some View {
@@ -99,6 +142,8 @@ struct SearchView: View {
         loading = true
         message = nil
         results = []
+        SearchStore.add(kw)
+        history = SearchStore.all()
         defer { loading = false }
         do {
             results = try await model.search(kw, site: target)

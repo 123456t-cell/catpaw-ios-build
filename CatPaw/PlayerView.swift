@@ -26,6 +26,13 @@ struct PlayerView: View {
     @State private var startValue: Double = 0
     @State private var lastTranslation: CGFloat = 0
 
+    @State private var locked = false
+    @State private var hideTask: Task<Void, Never>?
+    @State private var lastSave: Double = 0
+
+    @AppStorage("dm.gap") private var dmGap: Double = 1.9
+    @AppStorage("dm.density") private var dmDensity: Double = 60
+
     private enum DragMode { case seek, brightness, volume }
 
     @State private var danmakus: [Danmaku] = []
@@ -56,7 +63,8 @@ struct PlayerView: View {
             if danmakuOn, !danmakus.isEmpty {
                 DanmakuLayer(player: player, comments: danmakus, enabled: danmakuOn,
                              fontSize: CGFloat(dmSize), alpha: CGFloat(dmAlpha),
-                             speed: dmSpeed, area: CGFloat(dmArea))
+                             speed: dmSpeed, area: CGFloat(dmArea),
+                             laneGap: CGFloat(dmGap), density: Int(dmDensity))
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
             }
@@ -65,23 +73,33 @@ struct PlayerView: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
-                    player?.isMuted = false
+                    guard !locked else { return }
                     togglePlay()
                     flash(isPlaying ? "播放" : "暂停")
                 }
                 .onTapGesture {
+                    guard !locked else { return }
                     withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+                    if showControls { scheduleHide() }
                 }
                 .onLongPressGesture(minimumDuration: 0.9, maximumDistance: 30) {
+                    guard !locked else { return }
                     boostStart()
                 } onPressingChanged: { pressing in
                     if !pressing { boostStop() }
                 }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 12)
-                        .onChanged { value in handleDrag(value) }
-                        .onEnded { value in endDrag(value) }
+                        .onChanged { value in
+                            guard !locked else { return }
+                            handleDrag(value)
+                        }
+                        .onEnded { value in
+                            guard !locked else { return }
+                            endDrag(value)
+                        }
                 )
+                .allowsHitTesting(!locked)
 
             // 快进预览
             if dragging {
@@ -142,14 +160,21 @@ struct PlayerView: View {
                     bottomBar
                 }
             }
+
+            // 左侧锁定按钮，锁上后所有手势失效，防误触
+            lockButton
         }
         .statusBarHidden(true)
         .onAppear {
             setupAudio()
             start()
             autoDanmaku()
+            recordStart()
+            scheduleHide()
         }
         .onDisappear {
+            saveProgress(force: true)
+            hideTask?.cancel()
             player?.pause()
             player?.rate = 1.0
             rotate(toLandscape: false)
@@ -173,16 +198,55 @@ struct PlayerView: View {
 
     // MARK: - 控件
 
+    private var lockButton: some View {
+        Button {
+            toggleLock()
+        } label: {
+            Image(systemName: locked ? "lock.fill" : "lock.open")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.white.opacity(0.9))
+                .frame(width: 42, height: 42)
+                .background(Circle().fill(Color.black.opacity(locked ? 0.5 : 0.38)))
+        }
+        .buttonStyle(.plain)
+        .opacity(locked || showControls ? 1 : 0)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .padding(.leading, 8)
+    }
+
+    private func toggleLock() {
+        locked.toggle()
+        hideTask?.cancel()
+        if locked {
+            withAnimation(.easeInOut(duration: 0.2)) { showControls = false }
+            flash("屏幕已锁定")
+        } else {
+            withAnimation(.easeInOut(duration: 0.2)) { showControls = true }
+            scheduleHide()
+        }
+    }
+
+    /// 控件显示 3.5 秒后自己淡出
+    private func scheduleHide() {
+        hideTask?.cancel()
+        guard !locked, !failed else { return }
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.28)) { showControls = false }
+        }
+    }
+
     private var topBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Button {
                 player?.pause()
                 dismiss()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(.white)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 32, height: 32)
                     .background(Circle().fill(Color.black.opacity(0.5)))
             }
 
@@ -197,22 +261,29 @@ struct PlayerView: View {
                 danmakuOn.toggle()
             } label: {
                 Image(systemName: danmakuOn ? "text.bubble.fill" : "text.bubble")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(danmakuOn ? .white : .white.opacity(0.45))
-                    .frame(width: 36, height: 36)
+                    .frame(width: 32, height: 32)
                     .background(Circle().fill(Color.black.opacity(0.5)))
             }
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.6).onEnded { _ in showDmSettings = true }
-            )
+
+            Button {
+                showDmSettings = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(Color.black.opacity(0.5)))
+            }
 
             Button {
                 showPicker = true
             } label: {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(.white)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 32, height: 32)
                     .background(Circle().fill(Color.black.opacity(0.5)))
             }
 
@@ -220,9 +291,9 @@ struct PlayerView: View {
                 rotate(toLandscape: !landscape)
             } label: {
                 Image(systemName: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(.white)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 32, height: 32)
                     .background(Circle().fill(Color.black.opacity(0.5)))
             }
         }
@@ -262,7 +333,7 @@ struct PlayerView: View {
             }
         }
         .padding(.horizontal, 18)
-        .padding(.bottom, landscape ? 26 : 58)
+        .padding(.bottom, landscape ? 16 : 34)
         .background(
             LinearGradient(colors: [.black.opacity(0), .black.opacity(0.55)],
                            startPoint: .top, endPoint: .bottom)
@@ -458,6 +529,35 @@ struct PlayerView: View {
             if t.isFinite { current = t }
         }
         isPlaying = p.timeControlStatus == .playing
+        saveProgress()
+    }
+
+    // MARK: - 观看记录
+
+    private func recordStart() {
+        guard !item.vodId.isEmpty else { return }
+        let old = WatchStore.all().first { $0.vodId == item.vodId && $0.siteAPI == item.siteAPI }
+        let sameEp = old?.episode == item.episode
+        let start = sameEp ? (old?.progress ?? 0) : 0
+        WatchStore.upsert(HistoryEntry(
+            vodId: item.vodId,
+            vodName: item.vodName.isEmpty ? item.title : item.vodName,
+            vodPic: item.vodPic ?? "",
+            siteAPI: item.siteAPI,
+            siteName: item.siteName,
+            episode: item.episode,
+            progress: start,
+            duration: sameEp ? (old?.duration ?? 0) : 0,
+            updated: Date()))
+        lastSave = start
+    }
+
+    private func saveProgress(force: Bool = false) {
+        guard !item.vodId.isEmpty, duration > 0, current > 0 else { return }
+        if !force, abs(current - lastSave) < 8 { return }
+        lastSave = current
+        WatchStore.update(vodId: item.vodId, siteAPI: item.siteAPI,
+                          episode: item.episode, progress: current, duration: duration)
     }
 
     private func rotate(toLandscape on: Bool) {
@@ -487,10 +587,13 @@ struct DanmakuLayer: View {
     var alpha: CGFloat = 0.92
     var speed: Double = 9
     var area: CGFloat = 0.55
+    var laneGap: CGFloat = 1.9
+    var density: Int = 60
 
     var body: some View {
         DanmakuOverlay(player: player, comments: comments, enabled: enabled,
-                       fontSize: fontSize, alpha: alpha, speed: speed, area: area)
+                       fontSize: fontSize, alpha: alpha, speed: speed, area: area,
+                       laneGap: laneGap, density: density)
             .allowsHitTesting(false)
     }
 }
@@ -507,7 +610,10 @@ private final class LinkProxy: NSObject {
 /// 这里改成复用 CATextLayer：每帧只改 position，滚动交给 Core Animation 在 GPU 上做。
 final class DanmakuCanvas: UIView {
     var comments: [Danmaku] = [] {
-        didSet { recycleAll() }
+        didSet {
+            recycleAll()
+            measure()
+        }
     }
     weak var player: AVPlayer?
     var enabled: Bool = true {
@@ -525,7 +631,12 @@ final class DanmakuCanvas: UIView {
 
     // 弹幕调节：字号 / 透明度 / 速度 / 显示区域
     var fontSize: CGFloat = 16 {
-        didSet { if oldValue != fontSize { recycleAll() } }
+        didSet {
+            if oldValue != fontSize {
+                recycleAll()
+                measure()
+            }
+        }
     }
     var textAlpha: CGFloat = 0.92 {
         didSet { if oldValue != textAlpha { applyAlpha() } }
@@ -538,6 +649,14 @@ final class DanmakuCanvas: UIView {
     var area: CGFloat = 0.55 {
         didSet { if oldValue != area { recycleAll() } }
     }
+    /// 行距 = 字号 * laneGap
+    var laneGap: CGFloat = 1.9 {
+        didSet { if oldValue != laneGap { recycleAll() } }
+    }
+    /// 同屏最多多少条，越小越稀
+    var density: Int = 60
+
+    private var widths: [CGFloat] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -581,28 +700,49 @@ final class DanmakuCanvas: UIView {
         let w = bounds.width
         let lanes = laneCount()
         let span = max(speed, 3)
+        let pxPerSec = Double(w + 300) / span
+
+        // 每帧从窗口起点重放一遍轨道分配：同样的输入给出同样的结果，不会跳轨。
+        // 一条弹幕的尾巴完全进画面之前，同一条轨道不再排下一条 —— 这就是防重叠。
+        var laneFree = [Double](repeating: -1_000_000, count: max(lanes, 1))
+        var laneOf: [Int: Int] = [:]
+        var picked: [Danmaku] = []
         var idx = lowerBound(t - span)
-        var live = Set<Int>()
-        var count = 0
+        let cap = max(density, 10)
+
+        while idx < comments.count, picked.count < cap {
+            let d = comments[idx]
+            if d.time > t { break }
+            let myWidth = width(at: idx)
+            idx += 1
+            if laneOf[d.id] != nil { continue }
+
+            var lane = -1
+            for i in 0..<laneFree.count where laneFree[i] <= d.time {
+                lane = i
+                break
+            }
+            if lane < 0 { continue }   // 轨道都占着，这条直接丢掉
+
+            laneFree[lane] = d.time + Double(myWidth) / pxPerSec + 0.6
+            laneOf[d.id] = lane
+            picked.append(d)
+        }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        while idx < comments.count, count < 72 {
-            let d = comments[idx]
-            if d.time > t { break }
-            idx += 1
-            if !live.insert(d.id).inserted { continue }
-            count += 1
-
+        for d in picked {
+            guard let lane = laneOf[d.id] else { continue }
             let progress = (t - d.time) / span
             let x = w + 30 - CGFloat(progress) * (w + 300)
-            let lane = abs(d.id) % lanes
-            let y = 44 + CGFloat(lane) * (fontSize * 1.7)
-
+            let y = 44 + CGFloat(lane) * (fontSize * laneGap)
             let layer = textLayer(for: d)
             layer.position = CGPoint(x: x, y: y)
         }
         CATransaction.commit()
+
+        var live = Set<Int>()
+        for d in picked { live.insert(d.id) }
 
         // 已经飞出窗口的回收进池子
         var stale: [Int] = []
@@ -615,9 +755,36 @@ final class DanmakuCanvas: UIView {
     }
 
     private func laneCount() -> Int {
-        let usable = max(bounds.height * area - 70, 60)
-        let per = max(fontSize * 1.7, 18)
-        return max(2, min(14, Int(usable / per)))
+        let usable = max(bounds.height * area - 44, 50)
+        let step = max(fontSize * laneGap, 18)
+        return max(1, min(14, Int(usable / step)))
+    }
+
+    private func width(at i: Int) -> CGFloat {
+        if i >= 0, i < widths.count, widths.count == comments.count { return widths[i] }
+        return 180
+    }
+
+    /// 一万多条文字宽度在后台算一次，别在每帧里现量
+    private func measure() {
+        let list = comments
+        let size = fontSize
+        if list.isEmpty { widths = []; return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let font = UIFont.systemFont(ofSize: size, weight: .medium)
+            var ws: [CGFloat] = []
+            ws.reserveCapacity(list.count)
+            for d in list {
+                ws.append((d.text as NSString).size(withAttributes: [.font: font]).width + 6)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if self.comments.count == ws.count {
+                    self.widths = ws
+                    self.lastTime = -1   // 宽度变了，下一帧重画一次
+                }
+            }
+        }
     }
 
     private func textLayer(for d: Danmaku) -> CATextLayer {
@@ -702,6 +869,8 @@ struct DanmakuOverlay: UIViewRepresentable {
     var alpha: CGFloat = 0.92
     var speed: Double = 9
     var area: CGFloat = 0.55
+    var laneGap: CGFloat = 1.9
+    var density: Int = 60
 
     func makeUIView(context: Context) -> DanmakuCanvas {
         let v = DanmakuCanvas()
@@ -710,6 +879,8 @@ struct DanmakuOverlay: UIViewRepresentable {
         v.textAlpha = alpha
         v.speed = speed
         v.area = area
+        v.laneGap = laneGap
+        v.density = density
         v.comments = comments
         v.enabled = enabled
         return v
@@ -724,6 +895,8 @@ struct DanmakuOverlay: UIViewRepresentable {
         if v.textAlpha != alpha { v.textAlpha = alpha }
         if v.speed != speed { v.speed = speed }
         if v.area != area { v.area = area }
+        if v.laneGap != laneGap { v.laneGap = laneGap }
+        if v.density != density { v.density = density }
         if v.enabled != enabled { v.enabled = enabled }
     }
 }
@@ -735,6 +908,8 @@ struct DanmakuSettingsView: View {
     @AppStorage("dm.alpha") private var alpha: Double = 0.92
     @AppStorage("dm.speed") private var speed: Double = 9
     @AppStorage("dm.area") private var area: Double = 0.55
+    @AppStorage("dm.gap") private var gap: Double = 1.9
+    @AppStorage("dm.density") private var density: Double = 60
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -781,6 +956,34 @@ struct DanmakuSettingsView: View {
                         Text("全屏").tag(0.95)
                     }
                     .pickerStyle(.segmented)
+                }
+
+                Section {
+                    HStack(spacing: 10) {
+                        Text("紧").font(.system(size: 11)).foregroundColor(.secondary)
+                        Slider(value: $gap, in: 1.3...3.2, step: 0.1)
+                        Text("松").font(.system(size: 11)).foregroundColor(.secondary)
+                        Text(String(format: "%.1f", gap))
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 30, alignment: .trailing)
+                    }
+                } header: {
+                    Text("行距")
+                } footer: {
+                    Text("行与行的间隔，按字号倍数算。调小了能多塞几行，调大了更透气。")
+                }
+
+                Section {
+                    HStack(spacing: 10) {
+                        Slider(value: $density, in: 15...120, step: 5)
+                        Text("\(Int(density))")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                } header: {
+                    Text("弹幕密度")
+                } footer: {
+                    Text("同屏最多显示多少条。片子火的时候一秒能飘几十条过来，调小就只保留一部分。")
                 }
 
                 Section {

@@ -200,7 +200,14 @@ struct DetailView: View {
             let flag = lineIndex < lines.count ? lines[lineIndex].flag : ""
             let url = try await model.playUrl(site: site, flag: flag, id: ep.raw)
             guard let link = URL(string: url) else { throw CatError.badURL }
-            playItem = PlayItem(url: link, title: "\(display.vod_name) · \(ep.title)")
+            playItem = PlayItem(url: link,
+                                title: "\(display.vod_name) · \(ep.title)",
+                                vodId: display.id,
+                                vodName: display.vod_name,
+                                vodPic: display.vod_pic,
+                                siteAPI: site.api,
+                                siteName: site.name,
+                                episode: ep.title)
         } catch {
             resolveError = error.localizedDescription
         }
@@ -211,4 +218,10 @@ struct PlayItem: Identifiable {
     let id = UUID()
     let url: URL
     let title: String
+    var vodId: String = ""
+    var vodName: String = ""
+    var vodPic: String?
+    var siteAPI: String = ""
+    var siteName: String = ""
+    var episode: String = ""
 }
