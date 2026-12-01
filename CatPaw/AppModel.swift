@@ -175,9 +175,9 @@ final class AppModel: ObservableObject {
     func playUrl(site: Site, flag: String, id: String) async throws -> String {
         guard let api = client else { throw CatError.badURL }
         let routes = try await api.play(site: site, flag: flag, id: id)
-        // 优先直链（网盘 CDN 直连，不占服务器带宽）；失败再退服务端代理
-        let best = routes.first(where: { $0.name.contains("原画") || $0.name.contains("高清") })
-            ?? routes.first(where: { $0.name.contains("代理") })
+        // 网盘直链带防盗链（实测 412），只能走服务端代理转发
+        let best = routes.first(where: { $0.name.contains("代理") })
+            ?? routes.first(where: { $0.name.contains("原画") })
             ?? routes.first
         guard let pick = best else { throw CatError.empty }
         return pick.url

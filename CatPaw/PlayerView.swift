@@ -82,12 +82,20 @@ struct PlayerView: View {
     private func start() {
         failed = false
         message = nil
-        let asset = AVURLAsset(url: item.url)
+        let asset = AVURLAsset(url: item.url, options: [AVURLAssetOutOfBandMIMETypeKey: "video/mp4"])
         let avItem = AVPlayerItem(asset: asset)
         let p = AVPlayer(playerItem: avItem)
         p.automaticallyWaitsToMinimizeStalling = true
         player = p
         p.play()
+
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if avItem.status == .failed {
+                failed = true
+                message = avItem.error?.localizedDescription ?? "视频加载失败"
+            }
+        }
     }
 }
 
