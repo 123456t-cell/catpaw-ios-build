@@ -252,3 +252,73 @@ enum CatError: LocalizedError {
         }
     }
 }
+
+// MARK: - 弹幕
+
+struct DanmakuAnime: Decodable, Identifiable {
+    let animeId: Int
+    let animeTitle: String
+    let typeDescription: String?
+    let episodeCount: Int?
+
+    var id: Int { animeId }
+
+    var subtitle: String {
+        var parts: [String] = []
+        if let t = typeDescription, !t.isEmpty { parts.append(t) }
+        if let c = episodeCount, c > 0 { parts.append("\(c) 集") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+struct DanmakuEpisode: Decodable, Identifiable {
+    let episodeId: Int
+    let episodeTitle: String?
+
+    var id: Int { episodeId }
+    var title: String { episodeTitle ?? "第 \(episodeId) 集" }
+}
+
+struct DanmakuAnimeEpisodes: Decodable {
+    let animeId: Int?
+    let animeTitle: String?
+    let episodes: [DanmakuEpisode]?
+}
+
+struct DanmakuAnimeList: Decodable {
+    let animes: [DanmakuAnime]?
+}
+
+struct DanmakuEpisodeList: Decodable {
+    let animes: [DanmakuAnimeEpisodes]?
+}
+
+struct DanmakuRaw: Decodable {
+    let cid: Int
+    let p: String
+    let m: String
+}
+
+struct DanmakuRawList: Decodable {
+    let comments: [DanmakuRaw]?
+}
+
+/// 解析后的单条弹幕
+struct Danmaku: Identifiable {
+    let id: Int
+    let time: Double
+    let mode: Int
+    let colorHex: Int
+    let text: String
+
+    /// p 字段格式：时间,模式,颜色,用户ID
+    static func make(from raw: DanmakuRaw) -> Danmaku? {
+        let parts = raw.p.split(separator: ",")
+        let time = parts.count > 0 ? (Double(parts[0]) ?? 0) : 0
+        let mode = parts.count > 1 ? (Int(parts[1]) ?? 1) : 1
+        let color = parts.count > 2 ? (Int(parts[2]) ?? 0xFFFFFF) : 0xFFFFFF
+        let text = raw.m.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        return Danmaku(id: raw.cid, time: time, mode: mode, colorHex: color, text: text)
+    }
+}

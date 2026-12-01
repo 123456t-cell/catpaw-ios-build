@@ -33,9 +33,18 @@ final class AppModel: ObservableObject {
             }
             UserDefaults.standard.set(true, forKey: AppModel.lzKey)
         }
+        // 清掉搜索被 Cloudflare 挡、实际不可用的老源
+        let dropped = localSites.count
+        localSites.removeAll { site in AppModel.unusable.contains { site.api.contains($0) } }
+        if localSites.count != dropped { saveLocalSites() }
         rebuildSites()
         if let site = localSites.first { selectedSite = site }
     }
+
+    /// 这些源能浏览但搜索一律返回 Cloudflare 人机验证，留着重试没意义
+    static let unusable = [
+        "guangsuapi.com", "jszyapi.com", "jyzyapi.com", "huyaapi.com", "wujinapi.me"
+    ]
 
     /// 首页首次出现时把默认源的分类和第一页拉出来
     func bootstrap() async {
@@ -45,18 +54,13 @@ final class AppModel: ObservableObject {
 
     // MARK: - 内置接口
 
-    /// 实测可直接播放的苹果CMS v10 采集接口（第一项为默认源）
+    /// 实测能搜、能播的苹果CMS v10 采集接口（第一项为默认源，搜索全部可用）
     static let builtins: [(String, String)] = [
         ("量子", "https://lzizy.net/api.php/provide/vod/"),
         ("非凡", "https://api.ffzyapi.com/api.php/provide/vod/"),
         ("百度", "https://api.apibdzy.com/api.php/provide/vod/"),
         ("魔都", "https://www.mdzyapi.com/api.php/provide/vod/"),
-        ("红牛", "https://www.hongniuzy2.com/api.php/provide/vod/"),
-        ("光速", "https://api.guangsuapi.com/api.php/provide/vod/"),
-        ("极速", "https://jszyapi.com/api.php/provide/vod/"),
-        ("金鹰", "https://jyzyapi.com/api.php/provide/vod/"),
-        ("虎牙", "https://www.huyaapi.com/api.php/provide/vod/"),
-        ("无尽", "https://api.wujinapi.me/api.php/provide/vod/")
+        ("红牛", "https://www.hongniuzy2.com/api.php/provide/vod/")
     ]
 
     func installBuiltins() {

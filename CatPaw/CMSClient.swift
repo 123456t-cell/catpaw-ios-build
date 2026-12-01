@@ -132,3 +132,71 @@ extension Category {
         Category(rawId: id, rawName: name)
     }
 }
+
+// MARK: - 弹幕（LogVar 弹幕 API，DanDanPlay 兼容协议）
+
+final class DanmakuClient {
+    static let base = "https://dm3.hamapi.shop/87654321"
+
+    private static func get(_ path: String, timeout: Double = 30) async throws -> Data {
+        guard let url = URL(string: base + path) else { throw CatError.badURL }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = timeout
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw CatError.http(0) }
+        guard (200..<300).contains(http.statusCode) else { throw CatError.http(http.statusCode) }
+        return data
+    }
+
+    private static func enc(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s
+    }
+
+    /// 按剧名搜动漫/剧集条目
+    static func search(_ keyword: String) async throws -> [DanmakuAnime] {
+        let data = try await get("/api/v2/search/anime?keyword=\(enc(keyword))")
+        return (try? JSONDecoder().decode(DanmakuAnimeList.self, from: data))?.animes ?? []
+    }
+
+    /// 按剧名搜集数列表
+    static func episodes(_ keyword: String) async throws -> [DanmakuAnimeEpisodes] {
+        let data = try await get("/api/v2/search/episodes?anime=\(enc(keyword))")
+        return (try? JSONDecoder().decode(DanmakuEpisodeList.self, from: data))?.animes ?? []
+    }
+
+    /// 拉某一集的全部弹幕
+    static func comments(_ episodeId: Int) async throws -> [Danmaku] {
+        let data = try await get("/api/v2/comment/\(episodeId)?withRelated=true&chConvert=1", timeout: 90)
+        let raws = (try? JSONDecoder().decode(DanmakuRawList.self, from: data))?.comments ?? []
+        return raws.compactMap { Danmaku.make(from: $0) }.sorted { $0.time < $1.time }
+    }
+
+    /// 从「剧名·第01集」这类标题里拆出剧名和集号
+    static func guess(_ raw: String) -> (name: String, episode: Int?) {
+        var s = raw
+        var ep: Int? = nil
+        if let r = s.range(of: "[第第]\\s*\\d+\\s*[集话話]", options: .regularExpression) {
+            let digits = s[r].filter { $0.isNumber }
+            ep = Int(digits)
+            s = String(s[..<r.lowerBound])
+        }
+        s = s.trimmingCharacters(in: CharacterSet(charactersIn: " ·-—_【】[]()（）"))
+        if s.isEmpty { s = raw }
+        return (s, ep)
+    }
+
+    /// 播放时自动匹配弹幕：剧名搜索 → 对应集 → 弹幕
+    static func autoLoad(title: String) async -> [Danmaku] {
+        let (name, ep) = guess(title)
+        guard let animes = try? await search(name), let first = animes.first else { return [] }
+        guard let groups = try? await episodes(first.animeTitle),
+              let group = groups.first,
+              let eps = group.episodes, !eps.isEmpty else { return [] }
+        var target = eps[0]
+        if let e = ep, e >= 1, e <= eps.count { target = eps[e - 1] }
+        return (try? await comments(target.episodeId)) ?? []
+    }
+}

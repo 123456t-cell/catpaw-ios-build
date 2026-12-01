@@ -18,6 +18,11 @@ struct PlayerView: View {
     @State private var dragging = false
     @State private var dragSeconds: Double = 0
 
+    @State private var danmakus: [Danmaku] = []
+    @State private var danmakuOn = true
+    @State private var danmakuStatus: String?
+    @State private var showPicker = false
+
     private let ticker = Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()
     private let swipeSpan: Double = 150   // 划满整屏 = 150 秒
 
@@ -28,6 +33,13 @@ struct PlayerView: View {
             if let player = player {
                 PlayerLayerView(player: player)
                     .ignoresSafeArea()
+            }
+
+            // 弹幕层
+            if danmakuOn, !danmakus.isEmpty {
+                DanmakuLayer(player: player, comments: danmakus, enabled: danmakuOn)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
             }
 
             // 手势层：左右滑调进度，点一下开关控件
@@ -45,15 +57,12 @@ struct PlayerView: View {
                             dragSeconds = Double(value.translation.width) / Double(w) * swipeSpan
                         }
                         .onEnded { _ in
-                            if dragging {
-                                seek(to: current + dragSeconds)
-                            }
+                            if dragging { seek(to: current + dragSeconds) }
                             dragging = false
                             dragSeconds = 0
                         }
                 )
 
-            // 拖动预览
             if dragging {
                 VStack(spacing: 6) {
                     Text(dragSeconds >= 0 ? "+\(Int(dragSeconds)) 秒" : "\(Int(dragSeconds)) 秒")
@@ -80,7 +89,10 @@ struct PlayerView: View {
             }
         }
         .statusBarHidden(true)
-        .onAppear { start() }
+        .onAppear {
+            start()
+            autoDanmaku()
+        }
         .onDisappear {
             player?.pause()
             rotate(toLandscape: false)
@@ -91,12 +103,17 @@ struct PlayerView: View {
             message = err?.localizedDescription ?? "播放中断"
             failed = true
         }
+        .sheet(isPresented: $showPicker) {
+            DanmakuPicker { ep in
+                loadDanmaku(episodeId: ep.episodeId, label: ep.title)
+            }
+        }
     }
 
     // MARK: - 控件
 
     private var topBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             Button {
                 player?.pause()
                 dismiss()
@@ -116,6 +133,26 @@ struct PlayerView: View {
             Spacer()
 
             Button {
+                danmakuOn.toggle()
+            } label: {
+                Image(systemName: danmakuOn ? "text.bubble.fill" : "text.bubble")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(danmakuOn ? .white : .white.opacity(0.45))
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(Color.black.opacity(0.5)))
+            }
+
+            Button {
+                showPicker = true
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(Color.black.opacity(0.5)))
+            }
+
+            Button {
                 rotate(toLandscape: !landscape)
             } label: {
                 Image(systemName: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
@@ -125,7 +162,7 @@ struct PlayerView: View {
                     .background(Circle().fill(Color.black.opacity(0.5)))
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.top, 8)
         .opacity(showControls ? 1 : 0)
     }
@@ -142,9 +179,7 @@ struct PlayerView: View {
             .tint(.white)
 
             HStack(spacing: 14) {
-                Button {
-                    togglePlay()
-                } label: {
+                Button { togglePlay() } label: {
                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundColor(.white)
@@ -154,9 +189,12 @@ struct PlayerView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white.opacity(0.75))
                 Spacer()
-                Text("左右滑动调进度")
-                    .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.35))
+                if let st = danmakuStatus {
+                    Text(st)
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.4))
+                        .lineLimit(1)
+                }
             }
         }
         .padding(.horizontal, 18)
@@ -211,6 +249,32 @@ struct PlayerView: View {
         }
     }
 
+    private func autoDanmaku() {
+        guard danmakuOn, danmakus.isEmpty else { return }
+        danmakuStatus = "匹配弹幕中…"
+        let title = item.title
+        Task { @MainActor in
+            let list = await DanmakuClient.autoLoad(title: title)
+            if list.isEmpty {
+                danmakuStatus = "没匹配到，可手动搜索"
+            } else {
+                danmakus = list
+                danmakuStatus = "\(list.count) 条弹幕"
+            }
+        }
+    }
+
+    private func loadDanmaku(episodeId: Int, label: String) {
+        danmakuStatus = "加载中…"
+        Task { @MainActor in
+            let list = (try? await DanmakuClient.comments(episodeId)) ?? []
+            danmakus = list
+            danmakuOn = true
+            danmakuStatus = list.isEmpty ? "这一集没有弹幕" : "\(label) · \(list.count) 条"
+            if !list.isEmpty { seek(to: current) }
+        }
+    }
+
     private func togglePlay() {
         guard let p = player else { return }
         if p.timeControlStatus == .playing {
@@ -257,6 +321,164 @@ struct PlayerView: View {
         let h = t / 3600, m = (t % 3600) / 60, sec = t % 60
         if h > 0 { return String(format: "%d:%02d:%02d", h, m, sec) }
         return String(format: "%d:%02d", m, sec)
+    }
+}
+
+// MARK: - 弹幕渲染
+
+struct DanmakuLayer: View {
+    let player: AVPlayer?
+    let comments: [Danmaku]
+    let enabled: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { _ in
+            Canvas { ctx, size in
+                guard enabled, let p = player else { return }
+                let t = p.currentTime().seconds
+                guard t.isFinite, t > 0 else { return }
+                let window: Double = 9
+                for d in comments where t >= d.time && t - d.time < window {
+                    let progress = (t - d.time) / window
+                    let x = size.width - CGFloat(progress) * (size.width + 280)
+                    let y = 44 + CGFloat(abs(d.id) % 8) * 30
+                    let text = Text(d.text)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundColor(color(d.colorHex))
+                    ctx.draw(ctx.resolve(text), at: CGPoint(x: x, y: y), anchor: .leading)
+                }
+            }
+        }
+    }
+
+    private func color(_ hex: Int) -> Color {
+        let r = Double((hex >> 16) & 0xFF) / 255
+        let g = Double((hex >> 8) & 0xFF) / 255
+        let b = Double(hex & 0xFF) / 255
+        // 太暗的字在片子上看不见，统一提亮一点
+        if r + g + b < 0.35 { return Color(white: 0.85) }
+        return Color(red: r, green: g, blue: b)
+    }
+}
+
+// MARK: - 手动搜索弹幕
+
+struct DanmakuPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    var onPick: (DanmakuEpisode) -> Void
+
+    @State private var keyword = ""
+    @State private var animes: [DanmakuAnime] = []
+    @State private var episodes: [DanmakuEpisode] = []
+    @State private var pickedTitle = ""
+    @State private var loading = false
+    @State private var err: String?
+    @State private var step = 0
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if step == 0 {
+                    Section {
+                        TextField("输入剧名，例如 十万狂花入梦来", text: $keyword)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focused)
+                        Button {
+                            focused = false
+                            runSearch()
+                        } label: {
+                            HStack {
+                                if loading { ProgressView() }
+                                Text(loading ? "搜索中…" : "搜索弹幕")
+                            }
+                        }
+                        .disabled(loading || keyword.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+
+                    if let err = err {
+                        Section { Text(err).font(.system(size: 12.5)).foregroundColor(.red) }
+                    }
+
+                    if !animes.isEmpty {
+                        Section("匹配到 \(animes.count) 个") {
+                            ForEach(animes) { a in
+                                Button {
+                                    openEpisodes(a)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(a.animeTitle)
+                                            .font(.system(size: 14))
+                                            .foregroundColor(.primary)
+                                        Text(a.subtitle)
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Section("《\(pickedTitle)》· 选一集") {
+                        if loading {
+                            ProgressView()
+                        }
+                        ForEach(episodes) { ep in
+                            Button(ep.title) {
+                                onPick(ep)
+                                dismiss()
+                            }
+                        }
+                    }
+                    Section {
+                        Button("返回重新搜索") { step = 0 }
+                    }
+                }
+            }
+            .navigationTitle(step == 0 ? "搜索弹幕" : "选择剧集")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+        .tint(.white)
+    }
+
+    private func runSearch() {
+        let kw = keyword.trimmingCharacters(in: .whitespaces)
+        loading = true
+        err = nil
+        animes = []
+        Task { @MainActor in
+            defer { loading = false }
+            do {
+                animes = try await DanmakuClient.search(kw)
+                if animes.isEmpty { err = "没搜到，换个剧名或去掉副标题再试" }
+            } catch {
+                err = "搜索失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func openEpisodes(_ anime: DanmakuAnime) {
+        pickedTitle = anime.animeTitle
+        episodes = []
+        loading = true
+        err = nil
+        step = 1
+        Task { @MainActor in
+            defer { loading = false }
+            let groups = (try? await DanmakuClient.episodes(anime.animeTitle)) ?? []
+            if let first = groups.first, let eps = first.episodes, !eps.isEmpty {
+                episodes = eps
+            } else {
+                episodes = []
+                err = "这个条目没有可用剧集"
+            }
+        }
     }
 }
 
