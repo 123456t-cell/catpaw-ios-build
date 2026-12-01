@@ -82,7 +82,7 @@ struct PlayerView: View {
     private func start() {
         failed = false
         message = nil
-        let asset = AVURLAsset(url: item.url, options: [AVURLAssetOutOfBandMIMETypeKey: "video/mp4"])
+        let asset = AVURLAsset(url: item.url)
         let avItem = AVPlayerItem(asset: asset)
         let p = AVPlayer(playerItem: avItem)
         p.automaticallyWaitsToMinimizeStalling = true
