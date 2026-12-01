@@ -209,6 +209,7 @@ struct SettingsView: View {
                         for i in index { model.removeCMS(model.localSites[i]) }
                     }
                     Button("添加接口") { showAdd = true }
+                    Button("恢复推荐接口（9个实测可用）") { model.installBuiltins() }
                 }
 
                 Section("自建服务") {
