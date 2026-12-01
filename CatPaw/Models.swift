@@ -64,6 +64,23 @@ struct Site: Decodable, Identifiable, Hashable {
         return s != "0"
     }
 
+    /// 苹果CMS 直连接口 / 需要服务端的 spider
+    var kind: SiteKind {
+        let t = type?.value ?? ""
+        if t == "1" || t == "0" { return .cms }
+        let lower = api.lowercased()
+        if lower.contains("api.php") || lower.contains("provide/vod") { return .cms }
+        return .spider
+    }
+
+    init(key: String, name: String, api: String, type: String = "1") {
+        self.key = key
+        self.name = name
+        self.api = api
+        self.type = FlexString(type)
+        self.searchable = FlexString("1")
+    }
+
     enum CodingKeys: String, CodingKey {
         case key, name, api, type, searchable
     }
@@ -76,6 +93,11 @@ struct Site: Decodable, Identifiable, Hashable {
         type = try? c.decode(FlexString.self, forKey: .type)
         searchable = try? c.decode(FlexString.self, forKey: .searchable)
     }
+}
+
+enum SiteKind: String, Codable {
+    case cms
+    case spider
 }
 
 // MARK: - 首页 / 分类
@@ -99,6 +121,11 @@ struct Category: Decodable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case type_id, type_name
+    }
+
+    init(rawId: String, rawName: String) {
+        type_id = FlexString(rawId)
+        type_name = rawName
     }
 
     init(from decoder: Decoder) throws {
