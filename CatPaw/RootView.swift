@@ -71,14 +71,14 @@ struct SettingsView: View {
                         for i in index { model.removeCMS(model.localSites[i]) }
                     }
                     Button("添加接口") { showAdd = true }
-                    Button("恢复推荐接口（9个实测可用）") { model.installBuiltins() }
+                    Button("恢复量子接口") { model.installBuiltins() }
                 }
 
                 Section("说明") {
-                    Text("全部走苹果CMS v10 采集接口直连，不需要任何服务器。播放地址由片源本身提供，不需要二次解析。")
+                    Text("全部走苹果CMS v10 采集接口直连，不需要任何服务器。默认内置「量子」，搜索和播放都可用。")
                         .font(.system(size: 12.5))
                         .foregroundColor(.secondary)
-                    Text("搜索若提示 Cloudflare 防护，改用分类浏览，或切换到「非凡 / 百度 / 魔都 / 红牛」这几个能搜的源。")
+                    Text("想换源就自己添加接口地址，填到 provide/vod 这一层。")
                         .font(.system(size: 12.5))
                         .foregroundColor(.secondary)
                 }

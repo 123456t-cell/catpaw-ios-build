@@ -33,16 +33,19 @@ final class AppModel: ObservableObject {
             }
             UserDefaults.standard.set(true, forKey: AppModel.lzKey)
         }
-        // 清掉搜索被 Cloudflare 挡、实际不可用的老源
+        // 只保留量子，清掉以前内置过的其他采集源（用户自己加的源不动）
         let dropped = localSites.count
-        localSites.removeAll { site in AppModel.unusable.contains { site.api.contains($0) } }
+        localSites.removeAll { site in
+            AppModel.stale.contains { site.api.contains($0) }
+        }
         if localSites.count != dropped { saveLocalSites() }
         rebuildSites()
         if let site = localSites.first { selectedSite = site }
     }
 
-    /// 这些源能浏览但搜索一律返回 Cloudflare 人机验证，留着重试没意义
-    static let unusable = [
+    /// 以前内置过、现在不再保留的源域名
+    static let stale = [
+        "ffzyapi.com", "apibdzy.com", "mdzyapi.com", "hongniuzy2.com",
         "guangsuapi.com", "jszyapi.com", "jyzyapi.com", "huyaapi.com", "wujinapi.me"
     ]
 
@@ -54,13 +57,9 @@ final class AppModel: ObservableObject {
 
     // MARK: - 内置接口
 
-    /// 实测能搜、能播的苹果CMS v10 采集接口（第一项为默认源，搜索全部可用）
+    /// 只留量子一个源
     static let builtins: [(String, String)] = [
-        ("量子", "https://lzizy.net/api.php/provide/vod/"),
-        ("非凡", "https://api.ffzyapi.com/api.php/provide/vod/"),
-        ("百度", "https://api.apibdzy.com/api.php/provide/vod/"),
-        ("魔都", "https://www.mdzyapi.com/api.php/provide/vod/"),
-        ("红牛", "https://www.hongniuzy2.com/api.php/provide/vod/")
+        ("量子", "https://lzizy.net/api.php/provide/vod/")
     ]
 
     func installBuiltins() {
