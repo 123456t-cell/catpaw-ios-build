@@ -527,8 +527,8 @@ final class DanmakuCanvas: UIView {
     var fontSize: CGFloat = 16 {
         didSet { if oldValue != fontSize { recycleAll() } }
     }
-    var alpha: CGFloat = 0.92 {
-        didSet { if oldValue != alpha { applyAlpha() } }
+    var textAlpha: CGFloat = 0.92 {
+        didSet { if oldValue != textAlpha { applyAlpha() } }
     }
     /// 一条弹幕从右到左走完全屏用的秒数，越小越快
     var speed: Double = 9 {
@@ -624,7 +624,7 @@ final class DanmakuCanvas: UIView {
         if let l = active[d.id] { return l }
         let l = pool.popLast() ?? makeLayer()
         l.isHidden = false
-        l.opacity = Float(alpha)
+        l.opacity = Float(textAlpha)
         let tag = String(d.id)
         if l.name != tag {
             l.name = tag
@@ -642,7 +642,7 @@ final class DanmakuCanvas: UIView {
     }
 
     private func applyAlpha() {
-        for (_, l) in active { l.opacity = Float(alpha) }
+        for (_, l) in active { l.opacity = Float(textAlpha) }
     }
 
     private func makeLayer() -> CATextLayer {
@@ -707,7 +707,7 @@ struct DanmakuOverlay: UIViewRepresentable {
         let v = DanmakuCanvas()
         v.player = player
         v.fontSize = fontSize
-        v.alpha = alpha
+        v.textAlpha = alpha
         v.speed = speed
         v.area = area
         v.comments = comments
@@ -721,7 +721,7 @@ struct DanmakuOverlay: UIViewRepresentable {
             v.comments = comments
         }
         if v.fontSize != fontSize { v.fontSize = fontSize }
-        if v.alpha != alpha { v.alpha = alpha }
+        if v.textAlpha != alpha { v.textAlpha = alpha }
         if v.speed != speed { v.speed = speed }
         if v.area != area { v.area = area }
         if v.enabled != enabled { v.enabled = enabled }
