@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import MediaPlayer
 
 struct PlayerView: View {
     let item: PlayItem
@@ -17,6 +18,15 @@ struct PlayerView: View {
 
     @State private var dragging = false
     @State private var dragSeconds: Double = 0
+
+    // 手势
+    @State private var mode: DragMode?
+    @State private var hud: String?
+    @State private var speedHint: String?
+    @State private var startValue: Double = 0
+    @State private var lastTranslation: CGFloat = 0
+
+    private enum DragMode { case seek, brightness, volume }
 
     @State private var danmakus: [Danmaku] = []
     @State private var danmakuOn = true
@@ -43,27 +53,28 @@ struct PlayerView: View {
                     .allowsHitTesting(false)
             }
 
-            // 手势层：左右滑调进度，点一下开关控件
+            // 手势层：左右滑调进度 / 左半屏上下滑亮度 / 右半屏上下滑音量 / 双击暂停 / 长按 2 倍速
             Color.clear
                 .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    player?.isMuted = false
+                    togglePlay()
+                    flash(isPlaying ? "播放" : "暂停")
+                }
                 .onTapGesture {
                     withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
                 }
+                .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 30) {
+                } onPressingChanged: { pressing in
+                    boost(pressing)
+                }
                 .simultaneousGesture(
-                    DragGesture(minimumDistance: 30)
-                        .onChanged { value in
-                            guard duration > 0 else { return }
-                            dragging = true
-                            let w = max(UIScreen.main.bounds.width, 1)
-                            dragSeconds = Double(value.translation.width) / Double(w) * swipeSpan
-                        }
-                        .onEnded { _ in
-                            if dragging { seek(to: current + dragSeconds) }
-                            dragging = false
-                            dragSeconds = 0
-                        }
+                    DragGesture(minimumDistance: 12)
+                        .onChanged { value in handleDrag(value) }
+                        .onEnded { value in endDrag(value) }
                 )
 
+            // 快进预览
             if dragging {
                 VStack(spacing: 6) {
                     Text(dragSeconds >= 0 ? "+\(Int(dragSeconds)) 秒" : "\(Int(dragSeconds)) 秒")
@@ -76,6 +87,30 @@ struct PlayerView: View {
                 .padding(.horizontal, 24)
                 .padding(.vertical, 16)
                 .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.65)))
+            }
+
+            // 亮度 / 音量数值
+            if let hud = hud, !dragging {
+                Text(hud)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.66)))
+                    .transition(.opacity)
+            }
+
+            // 2 倍速提示
+            if let s = speedHint {
+                Text(s)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Color.black.opacity(0.66)))
+                    .padding(.top, 90)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .transition(.opacity)
             }
 
             VStack {
@@ -101,11 +136,13 @@ struct PlayerView: View {
         }
         .statusBarHidden(true)
         .onAppear {
+            setupAudio()
             start()
             autoDanmaku()
         }
         .onDisappear {
             player?.pause()
+            player?.rate = 1.0
             rotate(toLandscape: false)
         }
         .onReceive(ticker) { _ in sync() }
@@ -115,7 +152,7 @@ struct PlayerView: View {
             failed = true
         }
         .sheet(isPresented: $showPicker) {
-            DanmakuPicker { ep in
+            DanmakuPicker(initialKeyword: DanmakuClient.guess(item.title).name) { ep in
                 loadDanmaku(episodeId: ep.episodeId, label: ep.title)
             }
         }
@@ -237,6 +274,89 @@ struct PlayerView: View {
     }
 
     // MARK: - 动作
+
+    /// 手势判定：先看主方向，横向滑进度，纵向按左半屏亮度 / 右半屏音量
+    private func handleDrag(_ v: DragGesture.Value) {
+        if mode == nil {
+            if abs(v.translation.width) > abs(v.translation.height) {
+                mode = .seek
+            } else {
+                let half = UIScreen.main.bounds.width / 2
+                if v.startLocation.x < half {
+                    mode = .brightness
+                    startValue = Double(UIScreen.main.brightness)
+                } else {
+                    mode = .volume
+                    startValue = Double(VolumeControl.value)
+                }
+                lastTranslation = 0
+            }
+            withAnimation(.easeOut(duration: 0.15)) { showControls = false }
+        }
+        guard let m = mode else { return }
+
+        switch m {
+        case .seek:
+            guard duration > 0 else { return }
+            dragging = true
+            let w = max(UIScreen.main.bounds.width, 1)
+            dragSeconds = Double(v.translation.width) / Double(w) * swipeSpan
+
+        case .brightness, .volume:
+            let h = max(UIScreen.main.bounds.height, 1)
+            let step = Double(v.translation.height - lastTranslation) / Double(h)
+            lastTranslation = v.translation.height
+            // 手指往上滑 = 变大
+            let target = min(max(startValue - step, 0.02), 1.0)
+            startValue = target
+            if m == .brightness {
+                UIScreen.main.brightness = CGFloat(target)
+                hud = "☀️ \(Int(target * 100))%"
+            } else {
+                VolumeControl.value = Float(target)
+                hud = "🔊 \(Int(target * 100))%"
+            }
+        }
+    }
+
+    private func endDrag(_ v: DragGesture.Value) {
+        if mode == .seek, dragging { seek(to: current + dragSeconds) }
+        dragging = false
+        dragSeconds = 0
+        mode = nil
+        lastTranslation = 0
+        withAnimation(.easeOut(duration: 0.2)) { hud = nil }
+    }
+
+    /// 长按 2 倍速
+    private func boost(_ on: Bool) {
+        guard let p = player else { return }
+        if on {
+            if p.timeControlStatus == .playing {
+                p.rate = 2.0
+                withAnimation(.easeOut(duration: 0.15)) { speedHint = "2x 倍速" }
+            }
+        } else {
+            if p.timeControlStatus == .playing { p.rate = 1.0 }
+            withAnimation(.easeOut(duration: 0.2)) { speedHint = nil }
+        }
+    }
+
+    private func flash(_ text: String) {
+        withAnimation(.easeOut(duration: 0.15)) { speedHint = text }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            withAnimation(.easeOut(duration: 0.2)) { speedHint = nil }
+        }
+    }
+
+    /// 出声的关键：不设 playback，手机静音键一拨就没声音
+    private func setupAudio() {
+        let s = AVAudioSession.sharedInstance()
+        try? s.setCategory(.playback, mode: .moviePlayback, options: [])
+        try? s.setActive(true)
+        VolumeControl.prepare()
+    }
 
     private func start() {
         failed = false
@@ -381,6 +501,7 @@ struct DanmakuLayer: View {
 
 struct DanmakuPicker: View {
     @Environment(\.dismiss) private var dismiss
+    var initialKeyword: String = ""
     var onPick: (DanmakuEpisode) -> Void
 
     @State private var keyword = ""
@@ -493,6 +614,13 @@ struct DanmakuPicker: View {
             }
         }
         .tint(.white)
+        .task {
+            // 打开就把当前播放的剧名填进去，并直接搜一次
+            if keyword.isEmpty, !initialKeyword.isEmpty {
+                keyword = initialKeyword
+                runSearch()
+            }
+        }
     }
 
     private func episodeGrid(_ group: DanmakuAnimeEpisodes) -> some View {
@@ -540,8 +668,61 @@ struct DanmakuPicker: View {
     }
 }
 
-struct PlayerLayerView: UIViewRepresentable {
-    let player: AVPlayer
+// MARK: - 系统音量
+
+/// iOS 不允许直接改音量，只能在界面里塞一个隐藏的 MPVolumeView，拽它的滑块
+enum VolumeControl {
+    private static let box: MPVolumeView = {
+        let v = MPVolumeView(frame: CGRect(x: -3000, y: -3000, width: 120, height: 40))
+        v.showsRouteButton = false
+        v.isUserInteractionEnabled = false
+        return v
+    }()
+
+    private static var slider: UISlider? {
+        box.subviews.compactMap { $0 as? UISlider }.first
+    }
+
+    /// 提前挂到 window 上，滑块才会被创建出来
+    static func prepare() {
+        attach()
+    }
+
+    static var value: Float {
+        get { AVAudioSession.sharedInstance().outputVolume }
+        set { apply(newValue) }
+    }
+
+    private static func apply(_ v: Float) {
+        attach()
+        let target = min(max(v, 0), 1)
+        if let s = slider {
+            s.value = target
+            s.sendActions(for: .touchUpInside)
+        } else {
+            DispatchQueue.main.async {
+                if let s = slider {
+                    s.value = target
+                    s.sendActions(for: .touchUpInside)
+                }
+            }
+        }
+    }
+
+    private static func attach() {
+        guard box.superview == nil else { return }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first,
+              let win = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first
+        else { return }
+        box.frame = CGRect(x: -3000, y: -3000, width: 120, height: 40)
+        win.addSubview(box)
+    }
+}
+
+// MARK: - 播放器图层
+
+struct PlayerLayerView: UIViewRepresentable {    let player: AVPlayer
 
     final class Container: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }

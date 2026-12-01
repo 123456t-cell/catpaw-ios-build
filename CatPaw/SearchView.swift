@@ -22,7 +22,7 @@ struct SearchView: View {
                     } else {
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
                                             GridItem(.flexible(), spacing: 10),
-                                            GridItem(.flexible(), spacing: 10)], spacing: 16) {
+                                            GridItem(.flexible(), spacing: 10)], spacing: 22) {
                             ForEach(results) { vod in
                                 NavigationLink {
                                     DetailView(vod: vod, site: site ?? model.selectedSite)
@@ -36,7 +36,7 @@ struct SearchView: View {
                     }
                 }
                 .padding(.horizontal, 14)
-                .padding(.bottom, 24)
+                .padding(.bottom, 130)
             }
             .background(Color.black.ignoresSafeArea())
             .navigationTitle("搜索")

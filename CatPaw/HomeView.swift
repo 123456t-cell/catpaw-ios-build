@@ -13,7 +13,7 @@ struct HomeView: View {
                     grid
                 }
                 .padding(.horizontal, 14)
-                .padding(.bottom, 24)
+                .padding(.bottom, 130)
             }
             .background(Color.black.ignoresSafeArea())
             .navigationTitle("影库")
@@ -86,7 +86,7 @@ struct HomeView: View {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
                                     GridItem(.flexible(), spacing: 10),
                                     GridItem(.flexible(), spacing: 10)],
-                          spacing: 16) {
+                          spacing: 22) {
                     ForEach(model.items) { vod in
                         NavigationLink {
                             DetailView(vod: vod, site: model.selectedSite)
