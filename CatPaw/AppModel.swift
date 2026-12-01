@@ -26,8 +26,39 @@ final class AppModel: ObservableObject {
 
     init() {
         loadLocalSites()
+        if localSites.isEmpty { installBuiltins() }
         rebuildSites()
         if let site = localSites.first { selectedSite = site }
+    }
+
+    // MARK: - 内置接口
+
+    /// 实测可直接播放的苹果CMS v10 采集接口
+    static let builtins: [(String, String)] = [
+        ("非凡", "https://api.ffzyapi.com/api.php/provide/vod/"),
+        ("百度", "https://api.apibdzy.com/api.php/provide/vod/"),
+        ("魔都", "https://www.mdzyapi.com/api.php/provide/vod/"),
+        ("红牛", "https://www.hongniuzy2.com/api.php/provide/vod/"),
+        ("光速", "https://api.guangsuapi.com/api.php/provide/vod/"),
+        ("极速", "https://jszyapi.com/api.php/provide/vod/"),
+        ("金鹰", "https://jyzyapi.com/api.php/provide/vod/"),
+        ("虎牙", "https://www.huyaapi.com/api.php/provide/vod/"),
+        ("无尽", "https://api.wujinapi.me/api.php/provide/vod/")
+    ]
+
+    /// 第一次打开时铺上推荐接口，省得手动一个个加
+    func installBuiltins() {
+        for (name, api) in AppModel.builtins {
+            let key = "cms_\(name)"
+            if let idx = localSites.firstIndex(where: { $0.api == api }) {
+                localSites[idx] = Site(key: key, name: name, api: api, type: "1")
+            } else {
+                localSites.append(Site(key: key, name: name, api: api, type: "1"))
+            }
+        }
+        saveLocalSites()
+        rebuildSites()
+        if selectedSite == nil { selectedSite = localSites.first }
     }
 
     // MARK: - 地址
