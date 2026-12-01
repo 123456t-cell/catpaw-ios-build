@@ -4,9 +4,11 @@ import SwiftUI
 @MainActor
 final class AppModel: ObservableObject {
     static let endpointKey = "catpaw.endpoint"
+    static let cmsKey = "catpaw.cmsSites"
 
     @Published var endpointText: String = UserDefaults.standard.string(forKey: AppModel.endpointKey) ?? ""
     @Published var connected: Bool = false
+    @Published var serverOnline: Bool = false
     @Published var sites: [Site] = []
     @Published var selectedSite: Site?
     @Published var categories: [Category] = []
@@ -19,8 +21,16 @@ final class AppModel: ObservableObject {
     @Published var pageCount: Int = 1
 
     private var client: APIClient?
+    private var serverSites: [Site] = []
+    @Published var localSites: [Site] = []
 
-    // MARK: - 地址处理
+    init() {
+        loadLocalSites()
+        rebuildSites()
+        if let site = localSites.first { selectedSite = site }
+    }
+
+    // MARK: - 地址
 
     static func makeBaseURL(_ raw: String) -> URL? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -37,7 +47,57 @@ final class AppModel: ObservableObject {
 
     var baseURL: URL? { client?.base }
 
-    // MARK: - 连接
+    // MARK: - 苹果CMS 接口
+
+    func addCMS(_ raw: String, name: String? = nil) async -> Bool {
+        let api = CMSClient.base(raw)
+        loading = true
+        errorText = nil
+        defer { loading = false }
+
+        do {
+            let cats = try await CMSClient.home(api)
+            guard !cats.isEmpty else {
+                errorText = "接口连上了，但没返回分类"
+                return false
+            }
+            let title = (name?.isEmpty == false) ? name! : (URL(string: api)?.host ?? "苹果CMS")
+            let key = "cms_" + (URL(string: api)?.host ?? UUID().uuidString)
+            if let idx = localSites.firstIndex(where: { $0.api == api }) {
+                localSites[idx] = Site(key: key, name: title, api: api, type: "1")
+                rebuildSites()
+                selectedSite = localSites[idx]
+            } else {
+                let site = Site(key: key, name: title, api: api, type: "1")
+                localSites.append(site)
+                saveLocalSites()
+                rebuildSites()
+                selectedSite = site
+            }
+            categories = cats
+            connected = true
+            if let site = selectedSite {
+                await loadFirstCategory(site: site)
+            }
+            return true
+        } catch {
+            errorText = "接口连不上：\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func removeCMS(_ site: Site) {
+        localSites.removeAll { $0.api == site.api }
+        saveLocalSites()
+        rebuildSites()
+        if selectedSite?.api == site.api {
+            selectedSite = sites.first
+            categories = []
+            items = []
+        }
+    }
+
+    // MARK: - 服务端连接
 
     func connect(_ text: String? = nil) async {
         let raw = text ?? endpointText
@@ -55,40 +115,69 @@ final class AppModel: ObservableObject {
             let list = (cfg.video?.sites ?? []).filter { !$0.api.isEmpty }
             guard !list.isEmpty else {
                 errorText = "连上了，但没读到站点列表"
-                connected = false
+                serverOnline = false
                 return
             }
             client = api
-            sites = list
+            serverSites = list
             endpointText = url.absoluteString
             UserDefaults.standard.set(url.absoluteString, forKey: AppModel.endpointKey)
-            connected = true
-            // 优先带「荐」/豆瓣这类有内容的源
+            serverOnline = true
+            rebuildSites()
             let preferred = list.first { $0.key.contains("wanou") }
                 ?? list.first { $0.key.contains("muou") }
-                ?? list.first { $0.key.contains("douban") }
                 ?? list[0]
-            await select(site: preferred)
+            selectedSite = preferred
+            await loadFirstCategory(site: preferred)
         } catch {
-            connected = false
+            serverOnline = false
+            connected = !sites.isEmpty
             errorText = "连接失败：\(error.localizedDescription)"
         }
     }
 
-    func disconnect() {
+    func disconnectServer() {
         client = nil
-        connected = false
-        sites = []
-        selectedSite = nil
-        categories = []
-        items = []
+        serverSites = []
+        serverOnline = false
         UserDefaults.standard.removeObject(forKey: AppModel.endpointKey)
+        rebuildSites()
+        if let first = sites.first {
+            selectedSite = first
+            Task { await loadFirstCategory(site: first) }
+        } else {
+            selectedSite = nil
+            categories = []
+            items = []
+        }
     }
 
     // MARK: - 站点与列表
 
+    private func rebuildSites() {
+        sites = serverSites + localSites
+        connected = !sites.isEmpty
+    }
+
+    private func saveLocalSites() {
+        let arr = localSites.map { ["key": $0.key, "name": $0.name, "api": $0.api] }
+        UserDefaults.standard.set(arr, forKey: AppModel.cmsKey)
+    }
+
+    private func loadLocalSites() {
+        guard let arr = UserDefaults.standard.array(forKey: AppModel.cmsKey) as? [[String: String]] else { return }
+        localSites = arr.compactMap { d in
+            guard let api = d["api"], let name = d["name"], let key = d["key"] else { return nil }
+            return Site(key: key, name: name, api: api, type: "1")
+        }
+    }
+
     func select(site: Site) async {
         selectedSite = site
+        await loadFirstCategory(site: site)
+    }
+
+    private func loadFirstCategory(site: Site) async {
         categories = []
         currentCategory = nil
         items = []
@@ -98,36 +187,35 @@ final class AppModel: ObservableObject {
         errorText = nil
         defer { loading = false }
 
-        guard let api = client else { return }
         do {
-            let home = try await api.home(site: site)
-            categories = home.class ?? []
-            if let preload = home.list, !preload.isEmpty {
-                items = preload
+            let cats = try await categories(for: site)
+            categories = cats
+            guard let first = cats.first else {
+                errorText = "这个源没有分类"
+                return
             }
-            if let first = categories.first {
-                currentCategory = first
-                let firstPage = try await api.category(site: site, id: first.id, page: 1)
-                if !firstPage.isEmpty { items = firstPage }
-            }
-            if items.isEmpty {
-                errorText = "这个站点暂时没有内容，换个站点试试"
-            }
+            currentCategory = first
+            let result = try await list(site: site, tid: first.id, page: 1)
+            items = result.vods
+            pageCount = result.pageCount
+            if items.isEmpty { errorText = "该分类没有内容" }
         } catch {
             errorText = error.localizedDescription
         }
     }
 
     func loadCategory(_ cat: Category) async {
-        guard let site = selectedSite, let api = client else { return }
+        guard let site = selectedSite else { return }
         currentCategory = cat
-        page = 1
         items = []
+        page = 1
         loading = true
         errorText = nil
         defer { loading = false }
         do {
-            items = try await api.category(site: site, id: cat.id, page: 1)
+            let result = try await list(site: site, tid: cat.id, page: 1)
+            items = result.vods
+            pageCount = result.pageCount
             if items.isEmpty { errorText = "该分类没有内容" }
         } catch {
             errorText = error.localizedDescription
@@ -135,47 +223,73 @@ final class AppModel: ObservableObject {
     }
 
     func loadMore() async {
-        guard !loadingMore, let site = selectedSite, let cat = currentCategory, let api = client else { return }
-        guard page < pageCount || pageCount == 1 else { return }
+        guard !loadingMore, let site = selectedSite, let cat = currentCategory else { return }
+        guard page < pageCount else { return }
         loadingMore = true
         defer { loadingMore = false }
         let next = page + 1
         do {
-            let list = try await api.category(site: site, id: cat.id, page: next)
-            if list.isEmpty {
-                pageCount = page
-                return
-            }
-            // 去掉重复
+            let result = try await list(site: site, tid: cat.id, page: next)
             let exist = Set(items.map { $0.id })
-            items.append(contentsOf: list.filter { !exist.contains($0.id) })
+            items.append(contentsOf: result.vods.filter { !exist.contains($0.id) })
             page = next
-            pageCount = max(page, pageCount)
-            if next >= 8 { pageCount = min(pageCount, next) }
+            pageCount = max(result.pageCount, page)
         } catch {
             pageCount = page
+        }
+    }
+
+    private func categories(for site: Site) async throws -> [Category] {
+        switch site.kind {
+        case .cms:
+            return try await CMSClient.home(site.api)
+        case .spider:
+            guard let api = client else { throw CatError.badURL }
+            let home = try await api.home(site: site)
+            return home.class ?? []
+        }
+    }
+
+    private func list(site: Site, tid: String, page p: Int) async throws -> (vods: [Vod], pageCount: Int) {
+        switch site.kind {
+        case .cms:
+            return try await CMSClient.page(site.api, tid: tid, page: p)
+        case .spider:
+            guard let api = client else { throw CatError.badURL }
+            let vods = try await api.category(site: site, id: tid, page: p)
+            return (vods, vods.isEmpty ? 0 : 2)
         }
     }
 
     // MARK: - 详情 / 搜索 / 播放
 
     func detail(vod: Vod, site: Site) async throws -> Vod {
-        guard let api = client else { throw CatError.badURL }
-        if let full = try await api.detail(site: site, id: vod.id) {
-            return full
+        switch site.kind {
+        case .cms:
+            if let full = try await CMSClient.detail(site.api, id: vod.id) { return full }
+            return vod
+        case .spider:
+            guard let api = client else { throw CatError.badURL }
+            if let full = try await api.detail(site: site, id: vod.id) { return full }
+            return vod
         }
-        return vod
     }
 
     func search(_ keyword: String, site: Site) async throws -> [Vod] {
-        guard let api = client else { throw CatError.badURL }
-        return try await api.search(site: site, keyword: keyword)
+        switch site.kind {
+        case .cms:
+            return try await CMSClient.search(site.api, wd: keyword)
+        case .spider:
+            guard let api = client else { throw CatError.badURL }
+            return try await api.search(site: site, keyword: keyword)
+        }
     }
 
+    /// 只有 spider 源需要二次解析；苹果CMS 的播放串本身就是直链
     func playUrl(site: Site, flag: String, id: String) async throws -> String {
+        guard site.kind == .spider else { return id }
         guard let api = client else { throw CatError.badURL }
         let routes = try await api.play(site: site, flag: flag, id: id)
-        // 网盘直链带防盗链（实测 412），只能走服务端代理转发
         let best = routes.first(where: { $0.name.contains("代理") })
             ?? routes.first(where: { $0.name.contains("原画") })
             ?? routes.first
@@ -184,7 +298,13 @@ final class AppModel: ObservableObject {
     }
 
     func image(_ raw: String?) -> URL? {
-        client?.imageURL(raw)
+        guard var s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+        if s.hasPrefix("//") { s = "https:" + s }
+        if s.lowercased().hasPrefix("http") { return URL(string: s) }
+        if let base = client?.base {
+            return URL(string: s, relativeTo: base)?.absoluteURL
+        }
+        return URL(string: s)
     }
 
     func site(forKey key: String) -> Site? {
