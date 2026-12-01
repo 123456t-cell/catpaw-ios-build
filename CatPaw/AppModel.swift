@@ -319,10 +319,19 @@ struct Episode: Identifiable, Hashable {
     let title: String
     let raw: String
 
+    var playable: Bool { Episode.isMediaURL(raw) }
+
+    /// 判断一个地址是不是可以直接交给播放器的媒体地址
+    static func isMediaURL(_ s: String) -> Bool {
+        let l = s.lowercased()
+        if l.contains(".m3u8") || l.contains(".mp4") || l.contains(".flv") { return true }
+        return false
+    }
+
     static func parse(_ detail: Vod) -> [(flag: String, episodes: [Episode])] {
         let flags = (detail.vod_play_from ?? "").components(separatedBy: "$$$")
         let groups = (detail.vod_play_url ?? "").components(separatedBy: "$$$")
-        var out: [(String, [Episode])] = []
+        var out: [(flag: String, episodes: [Episode])] = []
         for (i, group) in groups.enumerated() {
             let flag = i < flags.count ? flags[i] : "线路\(i + 1)"
             let eps = group.components(separatedBy: "#").compactMap { piece -> Episode? in
@@ -336,6 +345,13 @@ struct Episode: Identifiable, Hashable {
                 return Episode(title: trimmed, raw: trimmed)
             }
             if !eps.isEmpty { out.append((flag, eps)) }
+        }
+        // 直接可播的线路排前面，解析页（share/html）靠后
+        out.sort { a, b in
+            let sa = a.episodes.filter { $0.playable }.count
+            let sb = b.episodes.filter { $0.playable }.count
+            if sa != sb { return sa > sb }
+            return a.episodes.count > b.episodes.count
         }
         return out
     }
