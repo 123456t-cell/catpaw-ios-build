@@ -467,24 +467,55 @@ struct DanmakuLayer: View {
     let comments: [Danmaku]
     let enabled: Bool
 
+    private let window: Double = 9
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { _ in
+        // periodic 固定节拍，比 .animation 稳；卡顿主要来自下面的查找方式
+        TimelineView(.periodic(from: .now, by: 0.05)) { _ in
             Canvas { ctx, size in
                 guard enabled, let p = player else { return }
                 let t = p.currentTime().seconds
                 guard t.isFinite, t > 0 else { return }
-                let window: Double = 9
-                for d in comments where t >= d.time && t - d.time < window {
+
+                let laneCount = min(11, max(6, Int((size.height - 140) / 28)))
+                var idx = lowerBound(t - window)
+                var drawn = 0
+                // 一条剧集动辄一万多条，绝不能每帧全表扫
+                while idx < comments.count, drawn < 72 {
+                    let d = comments[idx]
+                    if d.time > t { break }
+                    idx += 1
+                    drawn += 1
                     let progress = (t - d.time) / window
-                    let x = size.width - CGFloat(progress) * (size.width + 280)
-                    let y = 44 + CGFloat(abs(d.id) % 8) * 30
-                    let text = Text(d.text)
+                    let x = size.width + 30 - CGFloat(progress) * (size.width + 300)
+                    let lane = abs(d.id) % laneCount
+                    let y = 46 + CGFloat(lane) * 28
+                    let text = Text(shorten(d.text))
                         .font(.system(size: 16, weight: .medium))
                         .foregroundColor(color(d.colorHex))
                     ctx.draw(ctx.resolve(text), at: CGPoint(x: x, y: y), anchor: .leading)
                 }
             }
         }
+    }
+
+    /// comments 已按时间排好序，二分找到窗口起点
+    private func lowerBound(_ key: Double) -> Int {
+        var lo = 0
+        var hi = comments.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if comments[mid].time < key {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    private func shorten(_ s: String) -> String {
+        s.count > 36 ? String(s.prefix(36)) + "…" : s
     }
 
     private func color(_ hex: Int) -> Color {
