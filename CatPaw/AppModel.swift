@@ -19,17 +19,35 @@ final class AppModel: ObservableObject {
 
     @Published var localSites: [Site] = []
 
+    private static let lzKey = "catpaw.addedLzizy"
+    private static let lzAPI = "https://lzizy.net/api.php/provide/vod/"
+
     init() {
         loadLocalSites()
         if localSites.isEmpty { installBuiltins() }
+        // 老版本升级上来时补一次量子资源，并放到第一位当默认源
+        if !UserDefaults.standard.bool(forKey: AppModel.lzKey) {
+            if !localSites.contains(where: { $0.api == AppModel.lzAPI }) {
+                localSites.insert(Site(key: "cms_量子", name: "量子", api: AppModel.lzAPI, type: "1"), at: 0)
+                saveLocalSites()
+            }
+            UserDefaults.standard.set(true, forKey: AppModel.lzKey)
+        }
         rebuildSites()
         if let site = localSites.first { selectedSite = site }
     }
 
+    /// 首页首次出现时把默认源的分类和第一页拉出来
+    func bootstrap() async {
+        guard categories.isEmpty, let site = selectedSite else { return }
+        await select(site: site)
+    }
+
     // MARK: - 内置接口
 
-    /// 实测可直接播放的苹果CMS v10 采集接口
+    /// 实测可直接播放的苹果CMS v10 采集接口（第一项为默认源）
     static let builtins: [(String, String)] = [
+        ("量子", "https://lzizy.net/api.php/provide/vod/"),
         ("非凡", "https://api.ffzyapi.com/api.php/provide/vod/"),
         ("百度", "https://api.apibdzy.com/api.php/provide/vod/"),
         ("魔都", "https://www.mdzyapi.com/api.php/provide/vod/"),
@@ -46,10 +64,13 @@ final class AppModel: ObservableObject {
             let key = "cms_\(name)"
             if let idx = localSites.firstIndex(where: { $0.api == api }) {
                 localSites[idx] = Site(key: key, name: name, api: api, type: "1")
+            } else if api == AppModel.lzAPI {
+                localSites.insert(Site(key: key, name: name, api: api, type: "1"), at: 0)
             } else {
                 localSites.append(Site(key: key, name: name, api: api, type: "1"))
             }
         }
+        UserDefaults.standard.set(true, forKey: AppModel.lzKey)
         saveLocalSites()
         rebuildSites()
         if selectedSite == nil { selectedSite = localSites.first }
