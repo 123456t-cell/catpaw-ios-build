@@ -175,10 +175,12 @@ final class AppModel: ObservableObject {
     func playUrl(site: Site, flag: String, id: String) async throws -> String {
         guard let api = client else { throw CatError.badURL }
         let routes = try await api.play(site: site, flag: flag, id: id)
-        guard let best = routes.first(where: { $0.name.contains("原画") }) ?? routes.first else {
-            throw CatError.empty
-        }
-        return best.url
+        // 优先走服务端代理（同源、带网盘 cookie，不怕直链过期）
+        let best = routes.first(where: { $0.name.contains("代理") })
+            ?? routes.first(where: { $0.name.contains("原画") })
+            ?? routes.first
+        guard let pick = best else { throw CatError.empty }
+        return pick.url
     }
 
     func image(_ raw: String?) -> URL? {
