@@ -329,8 +329,10 @@ enum MtqClient {
             if parse.isEmpty && code.lowercased().contains("zijian") { parse = kZiJian }
             if !parse.isEmpty { parseByFlag[flagKey(flag)] = parse }
 
+            // 解析器前缀直接编进每集地址（分隔符 \u{1F}），播放时无需查全局表
+            let tag = parse.isEmpty ? "" : parse + "\u{1F}"
             sentinel.append(flag)
-            groups.append(eps.map { "\($0.0)$\($0.1)" }.joined(separator: "#"))
+            groups.append(eps.map { "\($0.0)$\(tag)\($0.1)" }.joined(separator: "#"))
         }
         let flags = sentinel
 
@@ -345,12 +347,18 @@ enum MtqClient {
 
     /// 把某集的原始地址换出真正能播的 m3u8
     static func play(raw: String, flag: String) async throws -> String {
-        let u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var inlineParse: String?
+        if let sep = u.range(of: "\u{1F}") {
+            inlineParse = String(u[..<sep.lowerBound])
+            u = String(u[sep.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let lower = u.lowercased()
         if lower.hasPrefix("http") && (lower.contains(".m3u8") || lower.contains(".mp4")) { return u }
 
         // 线路名匹配：先规范化精确匹配，再退到包含匹配，最后按密文前缀兜底
-        var parse = parseByFlag[flagKey(flag)]
+        var parse = inlineParse.flatMap { $0.isEmpty ? nil : $0 }
+        if parse == nil { parse = parseByFlag[flagKey(flag)] }
         if parse == nil {
             let k = flagKey(flag)
             parse = parseByFlag.first { $0.key == k || $0.key.contains(k) || k.contains($0.key) }?.value
@@ -359,7 +367,8 @@ enum MtqClient {
             parse = kZiJian
         }
         guard let p = parse, p.contains("?url=") else {
-            throw MtqError.message("这一集没有可用线路")
+            let keys = parseByFlag.keys.sorted().joined(separator: ",")
+            throw MtqError.message("这一集没有可用线路 [flag=\(flag) keys=\(keys) raw=\(String(u.prefix(20)))]")
         }
         var detailMsg = ""
         var link: String?
