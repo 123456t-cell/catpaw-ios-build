@@ -21,6 +21,8 @@ final class AppModel: ObservableObject {
 
     private static let lzKey = "catpaw.addedLzizy"
     private static let lzAPI = "https://lzizy.net/api.php/provide/vod/"
+    static let wencaiKey = "wencai_秒播"
+    static let wencaiAPI = "wencai://builtin"
 
     init() {
         loadLocalSites()
@@ -39,8 +41,21 @@ final class AppModel: ObservableObject {
             AppModel.stale.contains { site.api.contains($0) }
         }
         if localSites.count != dropped { saveLocalSites() }
+        installWencai()
         rebuildSites()
         if let site = localSites.first { selectedSite = site }
+    }
+
+    /// 内置「文采秒播」，排在量子后面，纯 App 内请求，不需要电脑
+    private func installWencai() {
+        if let idx = localSites.firstIndex(where: { $0.api == AppModel.wencaiAPI }) {
+            localSites[idx] = Site(key: AppModel.wencaiKey, name: "文采秒播", api: AppModel.wencaiAPI, type: "3")
+            saveLocalSites()
+            return
+        }
+        let pos = localSites.isEmpty ? 0 : 1
+        localSites.insert(Site(key: AppModel.wencaiKey, name: "文采秒播", api: AppModel.wencaiAPI, type: "3"), at: min(pos, localSites.count))
+        saveLocalSites()
     }
 
     /// 以前内置过、现在不再保留的源域名
@@ -164,7 +179,12 @@ final class AppModel: ObservableObject {
         defer { loading = false }
 
         do {
-            let cats = try await CMSClient.home(site.api)
+            let cats: [Category]
+            if site.isWencai {
+                cats = try await WencaiClient.home()
+            } else {
+                cats = try await CMSClient.home(site.api)
+            }
             categories = cats
             guard let first = cats.first else {
                 errorText = "这个源没有分类"
@@ -216,23 +236,28 @@ final class AppModel: ObservableObject {
     }
 
     private func list(site: Site, tid: String, page p: Int) async throws -> (vods: [Vod], pageCount: Int) {
-        try await CMSClient.page(site.api, tid: tid, page: p)
+        if site.isWencai { return try await WencaiClient.page(tid: tid, page: p) }
+        return try await CMSClient.page(site.api, tid: tid, page: p)
     }
 
     // MARK: - 详情 / 搜索 / 播放
 
     func detail(vod: Vod, site: Site) async throws -> Vod {
+        if site.isWencai { return try await WencaiClient.detail(id: vod.id) }
         if let full = try await CMSClient.detail(site.api, id: vod.id) { return full }
         return vod
     }
 
     func search(_ keyword: String, site: Site) async throws -> [Vod] {
-        try await CMSClient.search(site.api, wd: keyword)
+        if site.isWencai { return try await WencaiClient.search(keyword) }
+        return try await CMSClient.search(site.api, wd: keyword)
     }
 
     /// 苹果CMS 的播放串本身就是直链，不需要二次解析
+    /// 文采源的播放串是「nid|||vodId」，要在这里换出带 auth_key 的实时直链
     func playUrl(site: Site, flag: String, id: String) async throws -> String {
-        id
+        if site.isWencai { return try await WencaiClient.play(raw: id, quality: flag) }
+        return id
     }
 
     func image(_ raw: String?) -> URL? {

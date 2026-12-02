@@ -73,6 +73,9 @@ struct Site: Decodable, Identifiable, Hashable {
         return .spider
     }
 
+    /// 内置的「文采|秒播」源，走 App 本地签名，不经过任何服务端
+    var isWencai: Bool { api.hasPrefix("wencai://") }
+
     init(key: String, name: String, api: String, type: String = "1") {
         self.key = key
         self.name = name
