@@ -354,7 +354,9 @@ struct HistoryEntry: Codable, Identifiable, Hashable {
 
     var vod: Vod { Vod.make(id: vodId, name: vodName, pic: vodPic) }
     var site: Site {
-        let key = siteAPI.hasPrefix("wencai://") ? "wencai_秒播" : "cms_" + siteName
+        // 注意别把太奇/文采当成普通 CMS：它们的 key 前缀会被当成“网页地址”站点逻辑处理
+        let key = siteAPI.hasPrefix("wencai://") ? AppModel.wencaiKey
+            : (siteAPI.hasPrefix("mtq://") ? AppModel.mtqKey : "cms_" + siteName)
         return Site(key: key, name: siteName, api: siteAPI, type: "1")
     }
 }

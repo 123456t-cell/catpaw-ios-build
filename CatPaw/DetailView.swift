@@ -1088,7 +1088,10 @@ struct DetailView: View {
 
     private func start(at ep: Episode, resume: Double = 0) async {
         guard let site = site else { return }
-        if !site.isWencai, site.key.hasPrefix("cms_"), !Episode.isMediaURL(ep.raw) {
+        // 只拦“给了个 http 网页地址、不是直链”的普通 CMS 线路；
+        // 太奇和 zijian 密文都不是网页地址，不能在这里被挡掉
+        if !site.isWencai, !site.isMtq, site.key.hasPrefix("cms_"),
+           ep.raw.hasPrefix("http"), !Episode.isMediaURL(ep.raw) {
             tip = "这条线路给的是网页解析地址，不是视频直链，换上面标 m3u8 的线路试试"
             return
         }
