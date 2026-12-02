@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import CoreImage
 
 struct DetailView: View {
     let vod: Vod
@@ -25,6 +26,17 @@ struct DetailView: View {
 
     @State private var danmakus: [Danmaku] = []
     @State private var dmOn = true
+
+    // 弹幕与画质入口
+    @State private var showDmSettings = false
+    @State private var showPicker = false
+    @State private var showQuality = false
+    @State private var fpsText = "读取中"
+    @State private var resolutionText = "—"
+
+    @AppStorage("play.hd") private var hd: Int = 0
+    @AppStorage("play.sharp") private var sharp: Bool = false
+    @AppStorage("play.fps60") private var fps60: Bool = false
 
     // 全屏
     @State private var fullscreen = false
@@ -82,12 +94,34 @@ struct DetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .statusBarHidden(fullscreen)
         .navigationBarHidden(fullscreen)
+        // 全屏时把底部 tab 栏也藏掉
+        .toolbar(fullscreen ? .hidden : .visible, for: .tabBar)
         .onReceive(ticker) { _ in sync() }
         .task { await load() }
         .onDisappear {
             player?.pause()
             ctrlTask?.cancel()
         }
+        .sheet(isPresented: $showDmSettings) {
+            DanmakuSettingsView()
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showPicker) {
+            DanmakuPicker(initialKeyword: DanmakuClient.guess(display.vod_name).name) { ep in
+                Task {
+                    danmakus = (try? await DanmakuClient.comments(ep.episodeId)) ?? []
+                }
+            }
+        }
+        .sheet(isPresented: $showQuality) {
+            QualityView(fpsText: fpsText,
+                        resolutionText: resolutionText,
+                        refreshRate: UIScreen.main.maximumFramesPerSecond)
+                .presentationDetents([.medium, .large])
+        }
+        .onChange(of: hd) { _ in applyQuality() }
+        .onChange(of: sharp) { _ in applyQuality() }
+        .onChange(of: fps60) { _ in applyQuality() }
         .alert("播放失败", isPresented: .init(get: { tip != nil }, set: { if !$0 { tip = nil } })) {
             Button("好", role: .cancel) { tip = nil }
         } message: {
@@ -296,6 +330,9 @@ struct DetailView: View {
                                 .background(Capsule().fill(Color.black.opacity(0.55)))
                         }
                         controlButton(dmOn ? "text.bubble.fill" : "text.bubble") { dmOn.toggle() }
+                        controlButton("slider.horizontal.3") { showDmSettings = true }
+                        controlButton("magnifyingglass") { showPicker = true }
+                        controlButton("wand.and.stars") { showQuality = true }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
@@ -633,6 +670,8 @@ struct DetailView: View {
         playing = true
         lastSave = 0
         danmakus = []
+        applyQuality()
+        readFPS()
 
         WatchStore.upsert(HistoryEntry(vodId: display.id,
                                        vodName: display.vod_name,
@@ -661,6 +700,59 @@ struct DetailView: View {
         playing = p.rate > 0
     }
 
+    // MARK: - 画质 / 帧率
+    // 和全屏播放器共用同一套 @AppStorage，两个界面设置同步
+
+    private func applyQuality() {
+        guard let it = player?.currentItem else { return }
+        switch hd {
+        case 1: it.preferredMaximumResolution = CGSize(width: 1920, height: 1080)
+        case 2: it.preferredMaximumResolution = CGSize(width: 3840, height: 2160)
+        default: it.preferredMaximumResolution = .zero
+        }
+        it.videoComposition = makeComposition(it)
+    }
+
+    private func makeComposition(_ avItem: AVPlayerItem) -> AVVideoComposition? {
+        guard sharp || fps60 else { return nil }
+        let useSharp = sharp
+        let base = AVVideoComposition(asset: avItem.asset) { request in
+            let src = request.sourceImage
+            var out = src.clampedToExtent()
+            if useSharp,
+               let f = CIFilter(name: "CISharpenLuminance",
+                                parameters: [kCIInputImageKey: out,
+                                             kCIInputSharpnessKey: 0.9]),
+               let o = f.outputImage {
+                if let c = CIFilter(name: "CIColorControls",
+                                    parameters: [kCIInputImageKey: o,
+                                                 kCIInputContrastKey: 1.08,
+                                                 kCIInputSaturationKey: 1.12,
+                                                 kCIInputBrightnessKey: 0.0]),
+                   let o2 = c.outputImage {
+                    out = o2.cropped(to: src.extent)
+                } else {
+                    out = o.cropped(to: src.extent)
+                }
+            }
+            request.finish(with: out.cropped(to: src.extent), context: nil)
+        }
+        guard fps60 else { return base }
+        guard let m = base.mutableCopy() as? AVMutableVideoComposition else { return base }
+        m.frameDuration = CMTime(value: 1, timescale: 60)
+        return m
+    }
+
+    private func readFPS() {
+        guard let asset = player?.currentItem?.asset else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let rate = asset.tracks(withMediaType: .video).first?.nominalFrameRate ?? 0
+            DispatchQueue.main.async {
+                fpsText = rate > 1 ? String(format: "%.1f fps", rate) : "未知"
+            }
+        }
+    }
+
     private func sync() {
         guard let p = player, let it = p.currentItem else { return }
         let d = it.duration.seconds
@@ -670,6 +762,12 @@ struct DetailView: View {
             if t.isFinite, t >= 0 { current = t }
         }
         playing = p.timeControlStatus == .playing
+
+        let size = it.presentationSize
+        if size.width > 1, size.height > 1 {
+            let t = "\(Int(size.width))×\(Int(size.height))"
+            if t != resolutionText { resolutionText = t }
+        }
 
         if duration > 0, let ep = currentEp, abs(current - lastSave) >= 5 {
             lastSave = current
