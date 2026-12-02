@@ -438,7 +438,7 @@ struct DetailView: View {
                         Image(systemName: locked ? "lock.fill" : "lock.open")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundColor(.white.opacity(0.95))
-                            .frame(width: 58, height: 40)
+                            .frame(width: 44, height: 28)
                             .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.18)))
                             .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.32), lineWidth: 0.5))
                     }
@@ -518,13 +518,7 @@ struct DetailView: View {
     }
 
     private func touchEnded(_ v: DragGesture.Value) {
-        if locked {
-            holdTask?.cancel()
-            holdTask = nil
-            resetTouch()
-            withAnimation(.easeInOut(duration: 0.18)) { unlock() }
-            return
-        }
+        guard !locked else { resetTouch(); return }
         holdTask?.cancel()
         holdTask = nil
 
@@ -949,29 +943,38 @@ struct DetailView: View {
         guard sharp || fps60 else { return nil }
         let useSharp = sharp
         let base = AVVideoComposition(asset: avItem.asset) { request in
-            let src = request.sourceImage
-            var out = src.clampedToExtent()
-            if useSharp,
-               let f = CIFilter(name: "CISharpenLuminance",
-                                parameters: [kCIInputImageKey: out,
-                                             kCIInputSharpnessKey: 0.9]),
-               let o = f.outputImage {
+            let original = request.sourceImage
+            guard original.extent.width > 1 else {
+                request.finish(with: original, context: nil)
+                return
+            }
+            var out = original.clampedToExtent()
+
+            if useSharp {
+                if let f = CIFilter(name: "CISharpenLuminance",
+                                    parameters: [kCIInputImageKey: out,
+                                                 kCIInputSharpnessKey: 1.2]),
+                   let o = f.outputImage {
+                    out = o.clampedToExtent()
+                }
                 if let c = CIFilter(name: "CIColorControls",
-                                    parameters: [kCIInputImageKey: o,
-                                                 kCIInputContrastKey: 1.08,
-                                                 kCIInputSaturationKey: 1.12,
+                                    parameters: [kCIInputImageKey: out,
+                                                 kCIInputContrastKey: 1.13,
+                                                 kCIInputSaturationKey: 1.22,
                                                  kCIInputBrightnessKey: 0.0]),
                    let o2 = c.outputImage {
-                    out = o2.cropped(to: src.extent)
-                } else {
-                    out = o.cropped(to: src.extent)
+                    out = o2
                 }
             }
-            request.finish(with: out.cropped(to: src.extent), context: nil)
+            request.finish(with: out.cropped(to: original.extent), context: nil)
         }
-        guard fps60 else { return base }
+
         guard let m = base.mutableCopy() as? AVMutableVideoComposition else { return base }
-        m.frameDuration = CMTime(value: 1, timescale: 60)
+        // HLS 上不显式给帧时长，系统会直接跳过这条合成管线 —— 这是"开了增强没变化"的主因
+        m.frameDuration = CMTime(value: 1, timescale: fps60 ? 60 : 30)
+        if let size = avItem.asset.tracks(withMediaType: .video).first?.naturalSize, size.width > 1 {
+            m.renderSize = size
+        }
         return m
     }
 
