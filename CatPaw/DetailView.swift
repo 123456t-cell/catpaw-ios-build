@@ -101,6 +101,17 @@ struct DetailView: View {
         // 全屏时把底部 tab 栏也藏掉
         .toolbar(fullscreen ? .hidden : .visible, for: .tabBar)
         .onReceive(ticker) { _ in sync() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            // 后台期间 requestGeometryUpdate 会被系统回收，回前台必须重发
+            setOrientation(landscape: fullscreen)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            if fullscreen {
+                showCtrl = true
+                scheduleCtrlHide()
+            }
+            setOrientation(landscape: fullscreen)
+        }
         .task { await load() }
         .onDisappear {
             player?.pause()
@@ -588,8 +599,28 @@ struct DetailView: View {
 
     private func setOrientation(landscape: Bool) {
         if #available(iOS 16.0, *) {
-            guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait))
+            applyOrientation(landscape)
+            // 刚回前台时 windowScene 还没激活，第一次请求常被吞掉，再补两次
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { self.applyOrientation(landscape) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { self.applyOrientation(landscape) }
+        }
+    }
+
+    private func applyOrientation(_ landscape: Bool) {
+        if #available(iOS 16.0, *) {
+            guard let scene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive })
+                ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
+            else { return }
+
+            let wanted: UIInterfaceOrientationMask = landscape ? .landscapeRight : .portrait
+            AppDelegate.mask = wanted
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: wanted))
+
+            for w in scene.windows {
+                w.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
         }
     }
 
