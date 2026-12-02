@@ -590,6 +590,11 @@ struct PlayerView: View {
         player = p
         isPlaying = true
         p.play()
+        // 从详情页小窗转全屏时接着播，不要从头开始
+        if item.startAt > 0 {
+            p.seek(to: CMTime(seconds: item.startAt, preferredTimescale: 600))
+            current = item.startAt
+        }
 
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 4_000_000_000)
