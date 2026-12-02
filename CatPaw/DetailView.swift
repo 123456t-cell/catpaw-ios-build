@@ -6,6 +6,7 @@ struct DetailView: View {
     let vod: Vod
     let site: Site?
     @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
 
     @State private var full: Vod?
     @State private var lines: [(flag: String, episodes: [Episode])] = []
@@ -97,7 +98,7 @@ struct DetailView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .statusBarHidden(fullscreen)
-        .navigationBarHidden(fullscreen)
+        .navigationBarHidden(true)
         // 全屏时把底部 tab 栏也藏掉
         .toolbar(fullscreen ? .hidden : .visible, for: .tabBar)
         .onReceive(ticker) { _ in sync() }
@@ -178,14 +179,10 @@ struct DetailView: View {
                 }
             }
 
-            if player != nil, !fullscreen {
-                centerButton
-                    .opacity(chrome ? 1 : 0)
-                    .allowsHitTesting(chrome)
-            }
-
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
+                    controlButton("chevron.left") { dismiss() }
+
                     if let ep = currentEp {
                         Text(ep.title)
                             .font(.system(size: 11, weight: .medium))
@@ -202,22 +199,7 @@ struct DetailView: View {
 
                 Spacer()
 
-                bottomBar
-            }
-            .opacity(chrome ? 1 : 0)
-            .allowsHitTesting(chrome)
-
-            // 横竖屏按钮独立一层，压在进度条右侧上方，不会被底栏背景盖住
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    controlButton("arrow.up.left.and.arrow.down.right") {
-                        enterFull()
-                    }
-                }
-                .padding(.trailing, 12)
-                .padding(.bottom, 36)
+                bottomBar(full: false)
             }
             .opacity(chrome ? 1 : 0)
             .allowsHitTesting(chrome)
@@ -298,23 +280,42 @@ struct DetailView: View {
         .frame(height: 18)
     }
 
-    private var bottomBar: some View {
-        HStack(spacing: 10) {
-            Text(fmt(current))
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(.white.opacity(0.68))
-                .monospacedDigit()
-                .frame(width: 38, alignment: .leading)
+    private func bottomBar(full: Bool) -> some View {
+        HStack(spacing: 8) {
+            controlButton(playing ? "pause.fill" : "play.fill") { toggle() }
 
-            seekBar
+            Text(fmt(current))
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.white.opacity(0.7))
+                .monospacedDigit()
+                .frame(width: 34, alignment: .leading)
+
+            Slider(
+                value: Binding(get: { current }, set: { current = $0 }),
+                in: 0...max(duration, 1),
+                onEditingChanged: { editing in
+                    seeking = editing
+                    if !editing, let p = player {
+                        p.seek(to: CMTime(seconds: current, preferredTimescale: 600))
+                        lastSave = current
+                    }
+                }
+            )
+            .tint(.white)
 
             Text(fmt(duration))
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(.white.opacity(0.68))
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.white.opacity(0.7))
                 .monospacedDigit()
-                .frame(width: 38, alignment: .trailing)
+                .frame(width: 34, alignment: .trailing)
+
+            controlButton("forward.end.fill") { nextEpisode() }
+
+            controlButton(full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                if full { exitFull() } else { enterFull() }
+            }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.bottom, 8)
         .background(
             LinearGradient(colors: [.clear, .black.opacity(0.45)],
@@ -404,30 +405,8 @@ struct DetailView: View {
                 Spacer()
 
                 if showCtrl {
-                    centerButton
-                }
-
-                Spacer()
-
-                if showCtrl {
-                    HStack {
-                        Spacer()
-                        Button {
-                            exitFull()
-                        } label: {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(.white)
-                                .frame(width: 34, height: 34)
-                                .background(Circle().fill(Color.black.opacity(0.5)))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.trailing, 20)
-                    .padding(.bottom, 4)
-
-                    bottomBar
-                        .padding(.bottom, 12)
+                    bottomBar(full: true)
+                        .padding(.bottom, 14)
                 }
             }
                 .statusBarHidden(true)
@@ -815,6 +794,15 @@ struct DetailView: View {
             let list = await DanmakuClient.autoLoad(title: title)
             danmakus = list
         }
+    }
+
+    private func nextEpisode() {
+        let eps = lines.indices.contains(lineIndex) ? lines[lineIndex].episodes : []
+        guard let cur = currentEp,
+              let idx = eps.firstIndex(where: { $0.raw == cur.raw || $0.title == cur.title }),
+              idx + 1 < eps.count else { return }
+        let next = eps[idx + 1]
+        Task { await start(at: next) }
     }
 
     private func toggle() {
