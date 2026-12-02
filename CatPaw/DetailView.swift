@@ -34,6 +34,7 @@ struct DetailView: View {
     @State private var showDmSettings = false
     @State private var showPicker = false
     @State private var showQuality = false
+    @State private var showEpisodes = false
     @State private var fpsText = "读取中"
     @State private var resolutionText = "—"
 
@@ -174,6 +175,15 @@ struct DetailView: View {
             QualityView(fpsText: fpsText,
                         resolutionText: resolutionText,
                         refreshRate: UIScreen.main.maximumFramesPerSecond)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showEpisodes) {
+            EpisodeListView(flags: lines.map { $0.flag },
+                            lineIndex: lineIndex,
+                            episodes: lines.indices.contains(lineIndex) ? lines[lineIndex].episodes : [],
+                            currentTitle: currentEp?.title,
+                            onLine: { i in switchLine(to: i) },
+                            onPick: { ep in Task { await start(at: ep) } })
                 .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showSub) {
@@ -459,7 +469,7 @@ struct DetailView: View {
                 Spacer(minLength: 4)
 
                 pillBtn("弹", tinted: dmOn, small: !full) { dmOn.toggle() }
-                pillBtn(qualityLabel, tinted: false, small: !full) { showQuality = true }
+                pillBtn("选集", tinted: false, small: !full) { showEpisodes = true }
 
                 roundBtn(full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                          size: full ? 38 : 29) {
@@ -1633,4 +1643,92 @@ struct SubtitleSettingsView: View {
             ?? String(decoding: data, as: UTF8.self)
         if !txt.isEmpty { onText(txt) }
     }
+}
+// MARK: - 全屏选集面板
+
+struct EpisodeListView: View {
+    let flags: [String]
+    let lineIndex: Int
+    let episodes: [Episode]
+    let currentTitle: String?
+    var onLine: (Int) -> Void
+    var onPick: (Episode) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var idx: Int = 0
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("选集")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(.white)
+                    Spacer()
+                    Text("\(eps.count) 集")
+                        .font(.system(size: 12))
+                        .foregroundColor(.white.opacity(0.45))
+                    Button("完成") { dismiss() }
+                        .font(.system(size: 14, weight: .medium))
+                        .padding(.leading, 10)
+                }
+
+                if flags.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(flags.indices, id: \.self) { i in
+                                Button {
+                                    idx = i
+                                    onLine(i)
+                                } label: {
+                                    Text(flags[i])
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundColor(lineIndex == i ? .black : .white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(Capsule().fill(lineIndex == i
+                                                                   ? Color.white
+                                                                   : Color.white.opacity(0.14)))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                if eps.isEmpty {
+                    Text("这一线路还没拿到剧集")
+                        .font(.system(size: 12))
+                        .foregroundColor(.white.opacity(0.5))
+                        .padding(.vertical, 30)
+                } else {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
+                              spacing: 8) {
+                        ForEach(eps) { ep in
+                            let active = ep.title == currentTitle
+                            Button {
+                                onPick(ep)
+                                dismiss()
+                            } label: {
+                                Text(ep.title.count > 10 ? String(ep.title.prefix(8)) + "…" : ep.title)
+                                    .font(.system(size: 12, weight: active ? .bold : .regular))
+                                    .foregroundColor(active ? .black : .white)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 36)
+                                    .background(RoundedRectangle(cornerRadius: 7)
+                                        .fill(active ? Color.white : Color.white.opacity(0.12)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(20)
+        }
+        .background(Color.black.ignoresSafeArea())
+        .onAppear { idx = lineIndex }
+    }
+
+    private var eps: [Episode] { episodes }
 }
