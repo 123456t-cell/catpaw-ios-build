@@ -1066,6 +1066,11 @@ struct DetailView: View {
         let resumeEp = last.flatMap { h in
             lines.flatMap { $0.episodes }.first { $0.title == h.episode }
         }
+        // 自动起播不先选 4K：这条 4K 是 HEVC，iOS 自带的 AVPlayer 只出声音不出画面，
+        // 先挑一条非 4K 的直接播；想看 4K 可以手动点，点了会真的去试
+        if let p = lines.firstIndex(where: { !$0.flag.uppercased().contains("4K") }) {
+            lineIndex = p
+        }
         if let ep = resumeEp {
             await start(at: ep, resume: last?.progress ?? 0)
         } else if let first = lines.first?.episodes.first {
