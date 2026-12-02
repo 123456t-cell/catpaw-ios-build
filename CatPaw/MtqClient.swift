@@ -361,21 +361,38 @@ enum MtqClient {
         guard let p = parse, p.contains("?url=") else {
             throw MtqError.message("这一集没有可用线路")
         }
-        var lastBody = ""
-        var lastMsg = ""
-        for attempt in 0..<2 {
-            let txt = try await send(p + u, body: nil)
-            let body = txt.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let o = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] {
-                if let out = o["url"] as? String, !out.isEmpty { return out }
-                if let out = (o["data"] as? [String: Any])?["url"] as? String, !out.isEmpty { return out }
-                lastMsg = (o["msg"] as? String) ?? (o["message"] as? String) ?? ""
-            }
-            if body.hasPrefix("http") { return body }
-            lastBody = body
-            if attempt == 0 { try? await Task.sleep(nanoseconds: 900_000_000) }
+        var detailMsg = ""
+        var link: String?
+        var candidates = [p + u]
+        if (p + u).hasPrefix("https://") {
+            candidates.append("http://" + String((p + u).dropFirst(8)))
         }
-        let detail = lastMsg.isEmpty ? String(lastBody.prefix(80)) : lastMsg
-        throw MtqError.message("解析失败：\(detail)")
+        candLoop: for cand in candidates {
+            for attempt in 0..<2 {
+                do {
+                    let txt: String
+                    if cand.hasPrefix("http://") {
+                        let d = try await rawHTTP(url: cand, method: "GET", body: nil,
+                                                  headers: ["User-Agent": "okhttp/4.12.0", "Accept": "*/*"])
+                        txt = String(decoding: d, as: UTF8.self)
+                    } else {
+                        txt = try await send(cand, body: nil)
+                    }
+                    let body = txt.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let o = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] {
+                        if let out = o["url"] as? String, !out.isEmpty { link = out; break candLoop }
+                        if let out = (o["data"] as? [String: Any])?["url"] as? String, !out.isEmpty { link = out; break candLoop }
+                        detailMsg = (o["msg"] as? String) ?? (o["message"] as? String) ?? ""
+                    }
+                    if body.hasPrefix("http") { link = body; break candLoop }
+                    if detailMsg.isEmpty { detailMsg = String(body.prefix(80)) }
+                } catch {
+                    detailMsg = error.localizedDescription
+                }
+                if attempt == 0 { try? await Task.sleep(nanoseconds: 700_000_000) }
+            }
+        }
+        if let link = link { return link }
+        throw MtqError.message("解析失败：\(detailMsg.isEmpty ? "无响应" : detailMsg)")
     }
 }

@@ -25,6 +25,7 @@ struct DetailView: View {
     @State private var currentEp: Episode?
     @State private var starting = false
     @State private var tip: String?
+    @State private var toast: String?
     @State private var tipTitle = "播放失败"
 
     @State private var danmakus: [Danmaku] = []
@@ -207,6 +208,30 @@ struct DetailView: View {
             Button("好", role: .cancel) { tip = nil }
         } message: {
             Text(tip ?? "")
+        }
+        .overlay(alignment: .top) {
+            if let toast = toast {
+                Text(toast)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Color.black.opacity(0.78), in: Capsule())
+                    .padding(.top, 64)
+                    .padding(.horizontal, 24)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private func showToast(_ text: String) {
+        toast = text
+        let mine = text
+        Task {
+            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            if toast == mine { toast = nil }
         }
     }
 
@@ -1024,12 +1049,17 @@ struct DetailView: View {
         }
         starting = true
         defer { starting = false }
+        guard !lines.isEmpty else {
+            tip = "该资源没有剧集信息"
+            return
+        }
         // 当前线路优先，失败自动换其它线路（同一集序号），全挂才提示
-        let first = min(max(lineIndex, 0), max(lines.count - 1, 0))
+        let first = min(max(lineIndex, 0), lines.count - 1)
         var order = [first]
         order.append(contentsOf: lines.indices.filter { $0 != first })
         order = Array(order.prefix(3))
         var lastError = "播放失败"
+        var firstError = ""
         for idx in order where idx < lines.count {
             let eps = lines[idx].episodes
             guard !eps.isEmpty else { continue }
@@ -1040,11 +1070,16 @@ struct DetailView: View {
             do {
                 let url = try await model.playUrl(site: site, flag: flag, id: target.raw)
                 guard let link = URL(string: url) else { throw CatError.badURL }
+                if idx != first {
+                    showToast("\(lines[first].flag) 播不了：\(firstError.isEmpty ? "未知原因" : firstError)，已切到 \(flag)")
+                }
                 lineIndex = idx
                 install(link: link, ep: target, resume: resume)
                 return
             } catch {
-                lastError = "\(flag)：\(error.localizedDescription)"
+                let msg = error.localizedDescription
+                lastError = "\(flag)：\(msg)"
+                if idx == first { firstError = msg }
             }
         }
         tip = lastError
