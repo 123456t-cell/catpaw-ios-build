@@ -600,7 +600,8 @@ struct DetailView: View {
                                 .fill(Color.white.opacity(locked ? 0.30 : 0.18)))
                             .overlay(RoundedRectangle(cornerRadius: 9)
                                 .stroke(Color.white.opacity(0.38), lineWidth: 0.5))
-                            .opacity(lockDim ? 0.15 : 1)
+                            .opacity(lockDim ? 0 : 1)
+                            .allowsHitTesting(!lockDim)
                             .animation(.easeOut(duration: 0.35), value: lockDim)
                     }
                     .buttonStyle(.plain)
@@ -1116,7 +1117,7 @@ struct DetailView: View {
         scheduleCtrlHide()
     }
 
-    /// 锁上后 2.5 秒，锁按钮淡到几乎透明，点画面恢复一下再点才生效
+    /// 锁上后 2.5 秒，锁按钮完全淡出，点一下画面恢复一下再点才生效
     private func startLockFade() {
         lockTask?.cancel()
         lockDim = false
