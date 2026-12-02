@@ -370,7 +370,7 @@ struct DetailView: View {
             }
         }
         .padding(.horizontal, full ? 24 : 10)
-        .padding(.bottom, full ? 16 : 7)
+        .padding(.bottom, full ? 4 : 6)
         .background(
             LinearGradient(colors: [.clear, .black.opacity(0.55)],
                            startPoint: .top, endPoint: .bottom)
@@ -438,12 +438,12 @@ struct DetailView: View {
                         Image(systemName: locked ? "lock.fill" : "lock.open")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundColor(.white.opacity(0.95))
-                            .frame(width: 46, height: 30)
+                            .frame(width: 58, height: 40)
                             .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.18)))
                             .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.32), lineWidth: 0.5))
                     }
                     .buttonStyle(.plain)
-                    .opacity(showCtrl ? 1 : 0.55)
+                    .opacity(1)
                     Spacer()
                 }
                 .padding(.leading, 22)
@@ -481,9 +481,9 @@ struct DetailView: View {
 
                 if showCtrl && !locked {
                     bottomBar(full: true)
-                        .padding(.bottom, 16)
                 }
             }
+                .ignoresSafeArea(.container, edges: .bottom)
                 .statusBarHidden(true)
                 .transition(.opacity)
         }
@@ -518,7 +518,13 @@ struct DetailView: View {
     }
 
     private func touchEnded(_ v: DragGesture.Value) {
-        guard !locked else { resetTouch(); return }
+        if locked {
+            holdTask?.cancel()
+            holdTask = nil
+            resetTouch()
+            withAnimation(.easeInOut(duration: 0.18)) { unlock() }
+            return
+        }
         holdTask?.cancel()
         holdTask = nil
 
@@ -877,14 +883,19 @@ struct DetailView: View {
     }
 
     private func toggleLock() {
-        locked.toggle()
         if locked {
+            unlock()
+        } else {
             ctrlTask?.cancel()
             showCtrl = false
-        } else {
-            showCtrl = true
-            scheduleCtrlHide()
+            locked = true
         }
+    }
+
+    private func unlock() {
+        locked = false
+        showCtrl = true
+        scheduleCtrlHide()
     }
 
     private func prevEpisode() {
