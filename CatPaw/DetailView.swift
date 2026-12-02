@@ -414,8 +414,8 @@ struct DetailView: View {
                 .frame(width: col)
             }
         }
-        .padding(.horizontal, full ? 20 : 12)
-        .padding(.bottom, 8)
+        .padding(.horizontal, full ? 10 : 12)
+        .padding(.bottom, 6)
         .background(alignment: .bottom) {
             LinearGradient(
                 stops: [
