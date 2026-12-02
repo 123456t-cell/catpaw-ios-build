@@ -206,37 +206,72 @@ final class DanmakuClient {
             let digits = s[r].filter { $0.isNumber }
             ep = Int(digits)
             s = String(s[..<r.lowerBound])
+        } else if let r = s.range(of: "(?:·|—|-|_|：|:)\\s*(?:EP|ep|E|e)?\\d{1,4}\\s*$",
+                                  options: .regularExpression) {
+            // 「宝珠 · 1」「名侦探柯南 · 1024」这类只有集号、没有“第…集”的标题
+            let digits = s[r].filter { $0.isNumber }
+            ep = Int(digits)
+            s = String(s[..<r.lowerBound])
         }
         s = s.trimmingCharacters(in: CharacterSet(charactersIn: " ·-—_【】[]()（）"))
         if s.isEmpty { s = raw }
         return (s, ep)
     }
 
-    /// 一集弹幕：挑覆盖集号的那一组，再按序号取
-    static func resolve(_ groups: [DanmakuAnimeEpisodes], episode: Int?) async -> [Danmaku] {
+    /// 一集弹幕：先挑最贴近剧名的一组，再按集号精确取那一集
+    static func resolve(_ groups: [DanmakuAnimeEpisodes], episode: Int?,
+                        name: String? = nil) async -> [Danmaku] {
         guard !groups.isEmpty else { return [] }
         let want = max(episode ?? 1, 1)
-        let best = groups.first { $0.count >= want } ?? groups[0]
+
+        // 同名不同版本的组很多，先按剧名接近度排一遍
+        let ranked = groups.sorted { titleScore($0.title, name) > titleScore($1.title, name) }
+        let best = ranked.first { $0.count >= want && titleScore($0.title, name) >= 1 }
+            ?? groups.first { $0.count >= want }
+            ?? groups[0]
+
         let eps = best.list
         guard !eps.isEmpty else { return [] }
+
+        // 弹幕库的集标题一般带「第N集」，按它匹配比按下标准确
+        // —— 库里常有预告、花絮、第0集，纯序号会整体错一位
+        if let idx = eps.firstIndex(where: { epNumber($0.title) == want }) {
+            return (try? await comments(eps[idx].episodeId)) ?? []
+        }
         let idx = min(max(want - 1, 0), eps.count - 1)
         return (try? await comments(eps[idx].episodeId)) ?? []
     }
 
-    /// 播放时自动匹配弹幕
-    static func autoLoad(title: String) async -> [Danmaku] {
-        let (name, ep) = guess(title)
+    /// 集标题里的集号：「【youku】 第12集」→ 12
+    static func epNumber(_ s: String) -> Int? {
+        guard let r = s.range(of: "\\d+", options: .regularExpression) else { return nil }
+        return Int(s[r])
+    }
+
+    private static func titleScore(_ title: String, _ name: String?) -> Int {
+        guard let name = name, !name.isEmpty else { return 0 }
+        let t = cleanTitle(title)
+        if t == name { return 3 }
+        if t.contains(name) { return 2 }
+        if name.contains(t) { return 1 }
+        return 0
+    }
+
+    /// 播放时自动匹配弹幕；episodeHint 是当前播的集号，优先于标题猜测
+    static func autoLoad(title: String, episodeHint: Int? = nil) async -> [Danmaku] {
+        let (name, guessed) = guess(title)
+        let ep = episodeHint ?? guessed
 
         // 直接用剧名搜剧集——注意不能拿带年份/来源的完整标题去搜，那样一条都搜不到
         if let groups = try? await episodes(name), !groups.isEmpty {
-            return await resolve(groups, episode: ep)
+            return await resolve(groups, episode: ep, name: name)
         }
 
         // 兜底：先搜条目，把标题洗干净再搜剧集
         if let animes = try? await search(name), let first = animes.first {
             let clean = cleanTitle(first.animeTitle)
             if let groups = try? await episodes(clean), !groups.isEmpty {
-                return await resolve(groups, episode: ep)
+                return await resolve(groups, episode: ep, name: name)
             }
         }
         return []

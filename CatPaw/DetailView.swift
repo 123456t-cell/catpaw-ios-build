@@ -139,6 +139,7 @@ struct DetailView: View {
                 boostOn = false
             }
             resetTouch()
+            UIApplication.shared.isIdleTimerDisabled = false
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             hud = nil
@@ -150,11 +151,13 @@ struct DetailView: View {
                 showCtrl = true
                 scheduleCtrlHide()
             }
+            refreshIdleTimer()
             setOrientation(landscape: fullscreen)
         }
         .task { await load() }
         .onDisappear {
             player?.pause()
+            UIApplication.shared.isIdleTimerDisabled = false
             ctrlTask?.cancel()
             holdTask?.cancel()
             tapTask?.cancel()
@@ -196,6 +199,8 @@ struct DetailView: View {
         .onChange(of: hd) { _ in applyQuality() }
         .onChange(of: sharp) { _ in applyQuality() }
         .onChange(of: fps60) { _ in applyQuality() }
+        .onChange(of: playing) { _ in refreshIdleTimer() }
+        .onChange(of: fullscreen) { _ in refreshIdleTimer() }
         .alert(tipTitle, isPresented: .init(get: { tip != nil }, set: { if !$0 { tip = nil } })) {
             Button("好", role: .cancel) { tip = nil }
         } message: {
@@ -1037,10 +1042,28 @@ struct DetailView: View {
                                        updated: Date()))
 
         let title = "\(display.vod_name) · \(ep.title)"
+        let epNo = episodeNumber(for: ep)
         Task {
-            let list = await DanmakuClient.autoLoad(title: title)
+            let list = await DanmakuClient.autoLoad(title: title, episodeHint: epNo)
             danmakus = list
         }
+    }
+
+    /// 播着视频（或停在全屏）就别让屏幕睡过去
+    private func refreshIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = (player != nil && (playing || fullscreen))
+    }
+
+    /// 当前这一集在所选线路里的序号（从 1 开始），给弹幕匹配用
+    private func episodeNumber(for ep: Episode) -> Int? {
+        if lines.indices.contains(lineIndex) {
+            let eps = lines[lineIndex].episodes
+            if let i = eps.firstIndex(where: { $0.raw == ep.raw || $0.title == ep.title }) {
+                return i + 1
+            }
+        }
+        let digits = ep.title.filter { $0.isNumber }
+        return Int(digits)
     }
 
     private func toggleLock() {
