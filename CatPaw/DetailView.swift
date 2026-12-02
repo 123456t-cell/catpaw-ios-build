@@ -417,19 +417,42 @@ struct DetailView: View {
         .padding(.horizontal, full ? 10 : 12)
         .padding(.bottom, 6)
         .background(alignment: .bottom) {
+            if !full {
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black.opacity(0.08), location: 0.20),
+                        .init(color: .black.opacity(0.28), location: 0.48),
+                        .init(color: .black.opacity(0.56), location: 0.74),
+                        .init(color: .black.opacity(0.80), location: 1)
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .frame(height: 108)
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    // MARK: - 底部渐变遮罩（横向铺满整屏，含两侧安全区）
+
+    private var bottomScrim: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
             LinearGradient(
                 stops: [
                     .init(color: .clear, location: 0),
-                    .init(color: .black.opacity(0.08), location: 0.20),
-                    .init(color: .black.opacity(0.28), location: 0.48),
-                    .init(color: .black.opacity(0.56), location: 0.74),
-                    .init(color: .black.opacity(0.80), location: 1)
+                    .init(color: .black.opacity(0.10), location: 0.22),
+                    .init(color: .black.opacity(0.34), location: 0.50),
+                    .init(color: .black.opacity(0.62), location: 0.76),
+                    .init(color: .black.opacity(0.88), location: 1)
                 ],
                 startPoint: .top, endPoint: .bottom
             )
-            .frame(height: full ? 172 : 108)
-            .allowsHitTesting(false)
+            .frame(height: 196)
         }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 
     // MARK: - 全屏层（就地放大，不跳页面）
@@ -450,6 +473,8 @@ struct DetailView: View {
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
             }
+
+            if showCtrl { bottomScrim }
 
             Color.clear
                 .contentShape(Rectangle())
