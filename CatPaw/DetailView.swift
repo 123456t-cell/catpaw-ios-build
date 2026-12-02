@@ -45,6 +45,7 @@ struct DetailView: View {
     @State private var ctrlTask: Task<Void, Never>?
 
     // 小窗控件自动淡出
+    @State private var locked = false
     @State private var chrome = true
     @State private var chromeTask: Task<Void, Never>?
 
@@ -193,7 +194,6 @@ struct DetailView: View {
                             .background(Capsule().fill(Color.black.opacity(0.45)))
                     }
                     Spacer()
-                    controlButton(dmOn ? "text.bubble.fill" : "text.bubble") { dmOn.toggle() }
                 }
                 .padding(8)
 
@@ -280,49 +280,101 @@ struct DetailView: View {
         .frame(height: 18)
     }
 
-    private func bottomBar(full: Bool) -> some View {
-        HStack(spacing: 8) {
-            controlButton(playing ? "pause.fill" : "play.fill") { toggle() }
+    private var qualityLabel: String {
+        switch hd {
+        case 1: return "1080P"
+        case 2: return "4K"
+        default: return "原画"
+        }
+    }
 
-            if full {
-                controlButton("forward.end.fill") { nextEpisode() }
+    private func roundBtn(_ icon: String, size: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: size * 0.4, weight: .semibold))
+                .foregroundColor(.white.opacity(0.92))
+                .frame(width: size, height: size)
+                .background(Circle().fill(Color.white.opacity(0.22)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func pillBtn(_ text: String, tinted: Bool, small: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text)
+                .font(.system(size: small ? 12 : 13.5, weight: .medium))
+                .foregroundColor(.white)
+                .padding(.horizontal, small ? 9 : 13)
+                .padding(.vertical, small ? 4.5 : 7)
+                .background(Capsule().fill(tinted ? Color(red: 0.18, green: 0.46, blue: 0.96)
+                                                  : Color.white.opacity(0.22)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func bottomBar(full: Bool) -> some View {
+        VStack(spacing: full ? 12 : 7) {
+            HStack(spacing: 8) {
+                Text(fmt(current))
+                    .font(.system(size: full ? 12 : 10, weight: .medium))
+                    .foregroundColor(.white.opacity(0.85))
+                    .monospacedDigit()
+                    .frame(width: full ? 44 : 34, alignment: .leading)
+
+                Slider(
+                    value: Binding(get: { current }, set: { current = $0 }),
+                    in: 0...max(duration, 1),
+                    onEditingChanged: { editing in
+                        seeking = editing
+                        if !editing, let p = player {
+                            p.seek(to: CMTime(seconds: current, preferredTimescale: 600))
+                            lastSave = current
+                        }
+                    }
+                )
+                .tint(.white)
+
+                Text("-" + fmt(max(duration - current, 0)))
+                    .font(.system(size: full ? 12 : 10, weight: .medium))
+                    .foregroundColor(.white.opacity(0.85))
+                    .monospacedDigit()
+                    .frame(width: full ? 48 : 38, alignment: .trailing)
             }
 
-            Text(fmt(current))
-                .font(.system(size: 10, weight: .medium))
-                .foregroundColor(.white.opacity(0.7))
-                .monospacedDigit()
-                .frame(width: 34, alignment: .leading)
-
-            Slider(
-                value: Binding(get: { current }, set: { current = $0 }),
-                in: 0...max(duration, 1),
-                onEditingChanged: { editing in
-                    seeking = editing
-                    if !editing, let p = player {
-                        p.seek(to: CMTime(seconds: current, preferredTimescale: 600))
-                        lastSave = current
-                    }
+            HStack(spacing: full ? 12 : 7) {
+                Button {
+                    toggle()
+                } label: {
+                    Image(systemName: playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: full ? 17 : 12, weight: .bold))
+                        .foregroundColor(.black)
+                        .frame(width: full ? 44 : 29, height: full ? 44 : 29)
+                        .background(Circle().fill(Color.white))
                 }
-            )
-            .tint(.white)
+                .buttonStyle(.plain)
 
-            Text(fmt(duration))
-                .font(.system(size: 10, weight: .medium))
-                .foregroundColor(.white.opacity(0.7))
-                .monospacedDigit()
-                .frame(width: 34, alignment: .trailing)
+                if full {
+                    roundBtn("backward.end.fill", size: 38) { prevEpisode() }
+                    roundBtn("forward.end.fill", size: 38) { nextEpisode() }
+                }
 
-            controlButton(full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
-                if full { exitFull() } else { enterFull() }
+                Spacer(minLength: 4)
+
+                pillBtn("弹", tinted: dmOn, small: !full) { dmOn.toggle() }
+                pillBtn(qualityLabel, tinted: false, small: !full) { showQuality = true }
+
+                roundBtn(full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                         size: full ? 38 : 29) {
+                    if full { exitFull() } else { enterFull() }
+                }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 8)
+        .padding(.horizontal, full ? 24 : 10)
+        .padding(.bottom, full ? 16 : 7)
         .background(
-            LinearGradient(colors: [.clear, .black.opacity(0.45)],
+            LinearGradient(colors: [.clear, .black.opacity(0.55)],
                            startPoint: .top, endPoint: .bottom)
-                .padding(.top, -22)
+                .padding(.top, -30)
                 .allowsHitTesting(false)
         )
     }
@@ -377,8 +429,28 @@ struct DetailView: View {
                     .background(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.66)))
             }
 
+            // 左侧屏幕锁定
+            if showCtrl || locked {
+                HStack {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) { toggleLock() }
+                    } label: {
+                        Image(systemName: locked ? "lock.fill" : "lock.open")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.95))
+                            .frame(width: 46, height: 30)
+                            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.18)))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.32), lineWidth: 0.5))
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(showCtrl ? 1 : 0.55)
+                    Spacer()
+                }
+                .padding(.leading, 22)
+            }
+
             VStack {
-                if showCtrl {
+                if showCtrl && !locked {
                     HStack(spacing: 10) {
                         controlButton("chevron.left") { exitFull() }
                         if let ep = currentEp {
@@ -407,9 +479,9 @@ struct DetailView: View {
 
                 Spacer()
 
-                if showCtrl {
+                if showCtrl && !locked {
                     bottomBar(full: true)
-                        .padding(.bottom, 14)
+                        .padding(.bottom, 16)
                 }
             }
                 .statusBarHidden(true)
@@ -420,6 +492,7 @@ struct DetailView: View {
     // MARK: - 全屏手势
 
     private func touchChanged(_ v: DragGesture.Value) {
+        guard !locked else { return }
         if holdTask == nil, mode == nil, !touchMoved, !boostOn {
             let task = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 900_000_000)
@@ -445,6 +518,7 @@ struct DetailView: View {
     }
 
     private func touchEnded(_ v: DragGesture.Value) {
+        guard !locked else { resetTouch(); return }
         holdTask?.cancel()
         holdTask = nil
 
@@ -476,6 +550,7 @@ struct DetailView: View {
     }
 
     private func handleTap() {
+        guard !locked else { return }
         let now = Date()
         if now.timeIntervalSince(lastTapAt) < 0.35 {
             lastTapAt = .distantPast
@@ -535,6 +610,7 @@ struct DetailView: View {
         guard player != nil else { return }
         withAnimation(.easeInOut(duration: 0.25)) { fullscreen = true }
         showCtrl = true
+        locked = false
         chromeTask?.cancel()
         setOrientation(landscape: true)
         scheduleCtrlHide()
@@ -547,6 +623,7 @@ struct DetailView: View {
         }
         withAnimation(.easeInOut(duration: 0.25)) { fullscreen = false }
         showCtrl = true
+        locked = false
         ctrlTask?.cancel()
         chrome = true
         scheduleChrome()
@@ -797,6 +874,26 @@ struct DetailView: View {
             let list = await DanmakuClient.autoLoad(title: title)
             danmakus = list
         }
+    }
+
+    private func toggleLock() {
+        locked.toggle()
+        if locked {
+            ctrlTask?.cancel()
+            showCtrl = false
+        } else {
+            showCtrl = true
+            scheduleCtrlHide()
+        }
+    }
+
+    private func prevEpisode() {
+        let eps = lines.indices.contains(lineIndex) ? lines[lineIndex].episodes : []
+        guard let cur = currentEp,
+              let idx = eps.firstIndex(where: { $0.raw == cur.raw || $0.title == cur.title }),
+              idx > 0 else { return }
+        let prev = eps[idx - 1]
+        Task { await start(at: prev) }
     }
 
     private func nextEpisode() {
