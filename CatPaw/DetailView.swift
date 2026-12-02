@@ -162,17 +162,8 @@ struct DetailView: View {
                 }
             }
 
-            if player != nil, !playing, !fullscreen {
-                Button {
-                    toggle()
-                } label: {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 26))
-                        .foregroundColor(.white)
-                        .frame(width: 58, height: 58)
-                        .background(Circle().fill(Color.black.opacity(0.42)))
-                }
-                .buttonStyle(.plain)
+            if player != nil, !fullscreen {
+                centerButton
             }
 
             VStack(spacing: 0) {
@@ -188,11 +179,16 @@ struct DetailView: View {
                     }
                     Spacer()
                     controlButton(dmOn ? "text.bubble.fill" : "text.bubble") { dmOn.toggle() }
-                    controlButton("arrow.up.left.and.arrow.down.right") { enterFull() }
                 }
                 .padding(8)
 
                 Spacer()
+
+                HStack {
+                    Spacer()
+                    controlButton("arrow.up.left.and.arrow.down.right") { enterFull() }
+                }
+                .padding(.trailing, 10)
 
                 bottomBar
             }
@@ -214,39 +210,85 @@ struct DetailView: View {
         .buttonStyle(.plain)
     }
 
-    private var bottomBar: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Text(fmt(current))
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(.white.opacity(0.7))
-                    .frame(width: 34, alignment: .leading)
-
-                Slider(
-                    value: Binding(get: { current }, set: { current = $0 }),
-                    in: 0...max(duration, 1),
-                    onEditingChanged: { editing in
-                        seeking = editing
-                        if !editing, let p = player {
-                            p.seek(to: CMTime(seconds: current, preferredTimescale: 600))
-                            lastSave = current
-                        }
-                    }
-                )
-                .tint(.white)
-
-                Text(fmt(duration))
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(.white.opacity(0.7))
-                    .frame(width: 34, alignment: .trailing)
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 6)
+    private var centerButton: some View {
+        Button {
+            toggle()
+        } label: {
+            Image(systemName: playing ? "pause.fill" : "play.fill")
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 50, height: 50)
+                .background(Circle().fill(Color.black.opacity(0.34)))
         }
+        .buttonStyle(.plain)
+    }
+
+    /// 自绘进度条：轨道细、点按任意位置直接跳，拖动跟手
+    private var seekBar: some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let ratio = duration > 0 ? CGFloat(min(max(current / duration, 0), 1)) : 0
+            let knob: CGFloat = 11
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.22))
+                    .frame(height: 3)
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: max(w * ratio, 0), height: 3)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: knob, height: knob)
+                    .shadow(color: .black.opacity(0.3), radius: 2, x: 0, y: 1)
+                    .offset(x: min(max(w * ratio - knob / 2, 0), w - knob))
+            }
+            .frame(width: w, height: 18, alignment: .leading)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        guard duration > 0 else { return }
+                        seeking = true
+                        let p = min(max(v.location.x / w, 0), 1)
+                        current = Double(p) * duration
+                    }
+                    .onEnded { v in
+                        guard duration > 0 else { seeking = false; return }
+                        let p = min(max(v.location.x / w, 0), 1)
+                        let target = Double(p) * duration
+                        player?.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+                        current = target
+                        seeking = false
+                        lastSave = target
+                    }
+            )
+        }
+        .frame(height: 18)
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 10) {
+            Text(fmt(current))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.white.opacity(0.68))
+                .monospacedDigit()
+                .frame(width: 38, alignment: .leading)
+
+            seekBar
+
+            Text(fmt(duration))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.white.opacity(0.68))
+                .monospacedDigit()
+                .frame(width: 38, alignment: .trailing)
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
         .background(
-            LinearGradient(colors: [.clear, .black.opacity(0.5)],
+            LinearGradient(colors: [.clear, .black.opacity(0.45)],
                            startPoint: .top, endPoint: .bottom)
-                .padding(.top, -30)
+                .padding(.top, -22)
         )
     }
 
@@ -303,17 +345,6 @@ struct DetailView: View {
             VStack {
                 if showCtrl {
                     HStack(spacing: 10) {
-                        Button {
-                            exitFull()
-                        } label: {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(.white)
-                                .frame(width: 34, height: 34)
-                                .background(Circle().fill(Color.black.opacity(0.5)))
-                        }
-                        .buttonStyle(.plain)
-
                         if let ep = currentEp {
                             Text("\(display.vod_name) · \(ep.title)")
                                 .font(.system(size: 13, weight: .medium))
@@ -334,19 +365,40 @@ struct DetailView: View {
                         controlButton("magnifyingglass") { showPicker = true }
                         controlButton("wand.and.stars") { showQuality = true }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 14)
                 }
 
                 Spacer()
 
                 if showCtrl {
+                    centerButton
+                }
+
+                Spacer()
+
+                if showCtrl {
+                    HStack {
+                        Spacer()
+                        Button {
+                            exitFull()
+                        } label: {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(Color.black.opacity(0.5)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.trailing, 20)
+                    .padding(.bottom, 4)
+
                     bottomBar
-                        .padding(.bottom, 18)
+                        .padding(.bottom, 12)
                 }
             }
-        }
-        .statusBarHidden(true)
+                .statusBarHidden(true)
         .transition(.opacity)
     }
 
