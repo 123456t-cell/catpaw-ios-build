@@ -1024,14 +1024,30 @@ struct DetailView: View {
         }
         starting = true
         defer { starting = false }
-        do {
-            let flag = lineIndex < lines.count ? lines[lineIndex].flag : ""
-            let url = try await model.playUrl(site: site, flag: flag, id: ep.raw)
-            guard let link = URL(string: url) else { throw CatError.badURL }
-            install(link: link, ep: ep, resume: resume)
-        } catch {
-            tip = error.localizedDescription
+        // 当前线路优先，失败自动换其它线路（同一集序号），全挂才提示
+        let first = min(max(lineIndex, 0), max(lines.count - 1, 0))
+        var order = [first]
+        order.append(contentsOf: lines.indices.filter { $0 != first })
+        order = Array(order.prefix(3))
+        var lastError = "播放失败"
+        for idx in order where idx < lines.count {
+            let eps = lines[idx].episodes
+            guard !eps.isEmpty else { continue }
+            var pos = lines[first].episodes.firstIndex(where: { $0.title == ep.title }) ?? 0
+            if pos >= eps.count { pos = eps.count - 1 }
+            let target = eps[pos]
+            let flag = lines[idx].flag
+            do {
+                let url = try await model.playUrl(site: site, flag: flag, id: target.raw)
+                guard let link = URL(string: url) else { throw CatError.badURL }
+                lineIndex = idx
+                install(link: link, ep: target, resume: resume)
+                return
+            } catch {
+                lastError = "\(flag)：\(error.localizedDescription)"
+            }
         }
+        tip = lastError
     }
 
     private func install(link: URL, ep: Episode, resume: Double = 0) {

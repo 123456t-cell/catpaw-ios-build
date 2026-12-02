@@ -361,12 +361,21 @@ enum MtqClient {
         guard let p = parse, p.contains("?url=") else {
             throw MtqError.message("这一集没有可用线路")
         }
-        let txt = try await send(p + u, body: nil)
-        if let o = try? JSONSerialization.jsonObject(with: Data(txt.utf8)) as? [String: Any] {
-            if let out = o["url"] as? String, !out.isEmpty { return out }
-            if let out = (o["data"] as? [String: Any])?["url"] as? String, !out.isEmpty { return out }
+        var lastBody = ""
+        var lastMsg = ""
+        for attempt in 0..<2 {
+            let txt = try await send(p + u, body: nil)
+            let body = txt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let o = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] {
+                if let out = o["url"] as? String, !out.isEmpty { return out }
+                if let out = (o["data"] as? [String: Any])?["url"] as? String, !out.isEmpty { return out }
+                lastMsg = (o["msg"] as? String) ?? (o["message"] as? String) ?? ""
+            }
+            if body.hasPrefix("http") { return body }
+            lastBody = body
+            if attempt == 0 { try? await Task.sleep(nanoseconds: 900_000_000) }
         }
-        if txt.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("http") { return txt }
-        throw MtqError.message("解析失败")
+        let detail = lastMsg.isEmpty ? String(lastBody.prefix(80)) : lastMsg
+        throw MtqError.message("解析失败：\(detail)")
     }
 }
