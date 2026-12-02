@@ -332,7 +332,10 @@ struct HistoryEntry: Codable, Identifiable, Hashable {
     }
 
     var vod: Vod { Vod.make(id: vodId, name: vodName, pic: vodPic) }
-    var site: Site { Site(key: "cms_" + siteName, name: siteName, api: siteAPI, type: "1") }
+    var site: Site {
+        let key = siteAPI.hasPrefix("wencai://") ? "wencai_秒播" : "cms_" + siteName
+        return Site(key: key, name: siteName, api: siteAPI, type: "1")
+    }
 }
 
 enum WatchStore {

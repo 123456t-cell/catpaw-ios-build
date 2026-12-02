@@ -107,7 +107,25 @@ struct DetailView: View {
             // 后台期间 requestGeometryUpdate 会被系统回收，回前台必须重发
             setOrientation(landscape: fullscreen)
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            // 调音量/亮度时直接划出后台，手势会被系统打断，touchEnded 不触发，
+            // HUD 和拖动状态会留在屏幕上，这里强制清干净
+            holdTask?.cancel()
+            holdTask = nil
+            tapTask?.cancel()
+            tapTask = nil
+            if boostOn, let p = player {
+                p.rate = playing ? 1.0 : 0.0
+                boostOn = false
+            }
+            resetTouch()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            hud = nil
+            mode = nil
+            dragSeconds = 0
+            lastTrans = 0
+            touchMoved = false
             if fullscreen {
                 showCtrl = true
                 scheduleCtrlHide()
@@ -118,6 +136,9 @@ struct DetailView: View {
         .onDisappear {
             player?.pause()
             ctrlTask?.cancel()
+            holdTask?.cancel()
+            tapTask?.cancel()
+            resetTouch()
         }
         .sheet(isPresented: $showDmSettings) {
             DanmakuSettingsView()
@@ -883,7 +904,14 @@ struct DetailView: View {
             errorText = error.localizedDescription
         }
         loading = false
-        if let first = lines.first?.episodes.first {
+        // 从观看记录进来时接着上次那一集、上次的进度播
+        let last = WatchStore.all().first { $0.vodId == vod.id && $0.siteAPI == (site.api) }
+        let resumeEp = last.flatMap { h in
+            lines.flatMap { $0.episodes }.first { $0.title == h.episode }
+        }
+        if let ep = resumeEp {
+            await start(at: ep, resume: last?.progress ?? 0)
+        } else if let first = lines.first?.episodes.first {
             await start(at: first)
         }
     }
@@ -896,9 +924,9 @@ struct DetailView: View {
         }
     }
 
-    private func start(at ep: Episode) async {
+    private func start(at ep: Episode, resume: Double = 0) async {
         guard let site = site else { return }
-        if site.key.hasPrefix("cms_"), !Episode.isMediaURL(ep.raw) {
+        if !site.isWencai, site.key.hasPrefix("cms_"), !Episode.isMediaURL(ep.raw) {
             tip = "这条线路给的是网页解析地址，不是视频直链，换上面标 m3u8 的线路试试"
             return
         }
@@ -908,13 +936,13 @@ struct DetailView: View {
             let flag = lineIndex < lines.count ? lines[lineIndex].flag : ""
             let url = try await model.playUrl(site: site, flag: flag, id: ep.raw)
             guard let link = URL(string: url) else { throw CatError.badURL }
-            install(link: link, ep: ep)
+            install(link: link, ep: ep, resume: resume)
         } catch {
             tip = error.localizedDescription
         }
     }
 
-    private func install(link: URL, ep: Episode) {
+    private func install(link: URL, ep: Episode, resume: Double = 0) {
         player?.pause()
         let item = AVPlayerItem(url: link)
         if let p = player {
@@ -929,6 +957,11 @@ struct DetailView: View {
         currentEp = ep
         current = 0
         duration = 0
+        if resume > 1, let p = player {
+            let t = CMTime(seconds: resume, preferredTimescale: 600)
+            p.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
+            current = resume
+        }
         playing = true
         lastSave = 0
         chrome = true
@@ -943,7 +976,7 @@ struct DetailView: View {
                                        siteAPI: site?.api ?? "",
                                        siteName: site?.name ?? "",
                                        episode: ep.title,
-                                       progress: 0,
+                                       progress: resume,
                                        duration: 0,
                                        updated: Date()))
 
