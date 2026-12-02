@@ -43,6 +43,10 @@ struct DetailView: View {
     @State private var showCtrl = true
     @State private var ctrlTask: Task<Void, Never>?
 
+    // 小窗控件自动淡出
+    @State private var chrome = true
+    @State private var chromeTask: Task<Void, Never>?
+
     // 全屏手势
     @State private var mode: DragMode?
     @State private var startValue: Double = 0
@@ -142,6 +146,7 @@ struct DetailView: View {
                                  fontSize: CGFloat(dmSize), alpha: CGFloat(dmAlpha),
                                  speed: dmSpeed, area: CGFloat(dmArea),
                                  laneGap: CGFloat(dmGap), density: Int(dmDensity))
+                        .allowsHitTesting(false)
                 }
             } else if player == nil {
                 Color.white.opacity(0.05)
@@ -164,6 +169,8 @@ struct DetailView: View {
 
             if player != nil, !fullscreen {
                 centerButton
+                    .opacity(chrome ? 1 : 0)
+                    .allowsHitTesting(chrome)
             }
 
             VStack(spacing: 0) {
@@ -184,19 +191,32 @@ struct DetailView: View {
 
                 Spacer()
 
-                HStack {
-                    Spacer()
-                    controlButton("arrow.up.left.and.arrow.down.right") { enterFull() }
-                }
-                .padding(.trailing, 10)
-
                 bottomBar
             }
+            .opacity(chrome ? 1 : 0)
+            .allowsHitTesting(chrome)
+
+            // 横竖屏按钮独立一层，压在进度条右侧上方，不会被底栏背景盖住
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    controlButton("arrow.up.left.and.arrow.down.right") {
+                        enterFull()
+                    }
+                }
+                .padding(.trailing, 12)
+                .padding(.bottom, 36)
+            }
+            .opacity(chrome ? 1 : 0)
+            .allowsHitTesting(chrome)
         }
         .aspectRatio(16.0 / 9.0, contentMode: .fit)
         .frame(maxWidth: .infinity)
         .clipped()
         .background(Color.black)
+        .contentShape(Rectangle())
+        .onTapGesture { pokeChrome() }
     }
 
     private func controlButton(_ icon: String, action: @escaping () -> Void) -> some View {
@@ -204,7 +224,7 @@ struct DetailView: View {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(.white.opacity(0.9))
-                .frame(width: 28, height: 28)
+                .frame(width: 34, height: 34)
                 .background(Circle().fill(Color.black.opacity(0.45)))
         }
         .buttonStyle(.plain)
@@ -215,9 +235,9 @@ struct DetailView: View {
             toggle()
         } label: {
             Image(systemName: playing ? "pause.fill" : "play.fill")
-                .font(.system(size: 21, weight: .semibold))
+                .font(.system(size: 22, weight: .semibold))
                 .foregroundColor(.white)
-                .frame(width: 50, height: 50)
+                .frame(width: 54, height: 54)
                 .background(Circle().fill(Color.black.opacity(0.34)))
         }
         .buttonStyle(.plain)
@@ -289,6 +309,7 @@ struct DetailView: View {
             LinearGradient(colors: [.clear, .black.opacity(0.45)],
                            startPoint: .top, endPoint: .bottom)
                 .padding(.top, -22)
+                .allowsHitTesting(false)
         )
     }
 
@@ -521,6 +542,7 @@ struct DetailView: View {
         guard player != nil else { return }
         withAnimation(.easeInOut(duration: 0.25)) { fullscreen = true }
         showCtrl = true
+        chromeTask?.cancel()
         setOrientation(landscape: true)
         scheduleCtrlHide()
     }
@@ -533,7 +555,26 @@ struct DetailView: View {
         withAnimation(.easeInOut(duration: 0.25)) { fullscreen = false }
         showCtrl = true
         ctrlTask?.cancel()
+        chrome = true
+        scheduleChrome()
         setOrientation(landscape: false)
+    }
+
+    private func pokeChrome() {
+        if !chrome {
+            withAnimation(.easeIn(duration: 0.18)) { chrome = true }
+        }
+        scheduleChrome()
+    }
+
+    private func scheduleChrome() {
+        chromeTask?.cancel()
+        guard playing, !fullscreen else { return }
+        chromeTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled, playing, !fullscreen else { return }
+            withAnimation(.easeOut(duration: 0.3)) { chrome = false }
+        }
     }
 
     private func scheduleCtrlHide() {
@@ -722,6 +763,8 @@ struct DetailView: View {
         duration = 0
         playing = true
         lastSave = 0
+        chrome = true
+        scheduleChrome()
         danmakus = []
         applyQuality()
         readFPS()
@@ -751,6 +794,12 @@ struct DetailView: View {
             p.play()
         }
         playing = p.rate > 0
+        if playing {
+            scheduleChrome()
+        } else {
+            chromeTask?.cancel()
+            withAnimation(.easeIn(duration: 0.15)) { chrome = true }
+        }
     }
 
     // MARK: - 画质 / 帧率
