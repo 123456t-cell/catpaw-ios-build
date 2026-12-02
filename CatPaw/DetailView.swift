@@ -242,12 +242,11 @@ struct DetailView: View {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 6_000_000_000)
             guard let it = player?.currentItem else { return }
-            let vs = it.tracks(withMediaType: .video)
-            let au = it.tracks(withMediaType: .audio)
+            let vs = it.asset.tracks(withMediaType: .video)
+            let au = it.asset.tracks(withMediaType: .audio)
             var s = "视频轨\(vs.count) 音频轨\(au.count)"
             if let v = vs.first {
                 s += " \(Int(v.naturalSize.width))x\(Int(v.naturalSize.height))"
-                s += v.isDecodable ? " 可解" : " 不可解"
                 s += String(format: " %.1ffps", v.nominalFrameRate)
             }
             let ps = it.presentationSize
