@@ -1006,12 +1006,8 @@ struct DetailView: View {
 
     private func install(link: URL, ep: Episode, resume: Double = 0) {
         player?.pause()
-        // 带上 Referer / 桌面 UA：部分 CDN 只认这套头，AVPlayer 默认头会被拒成黑屏
-        let headers: [String: Any] = [
-            "User-Agent": WencaiClient.userAgent,
-            "Referer": WencaiClient.base + "/"
-        ]
-        let asset = AVURLAsset(url: link, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        // 走 App 内 HLS 转发：UA/Referer 由我们自己控制，也不吃 AVPlayer 那套默认请求
+        let asset = HLSProxy.asset(link)
         let item = AVPlayerItem(asset: asset)
         if let p = player {
             p.replaceCurrentItem(with: item)
@@ -1799,4 +1795,104 @@ struct EpisodeListView: View {
     }
 
     private var eps: [Episode] { episodes }
+}
+
+// MARK: - HLS 本地转发
+//
+// AVPlayer 自己的请求头改不动（AVURLAssetHTTPHeaderFieldsKey 在 iOS 16 后基本失效），
+// 而且它优先走 IPv6，CDN 那边一到移动网络就黑屏。
+// 这里把 m3u8 和分片全部走 URLSession（可设 UA/Referer、走 IPv4），
+// 再把字节喂回 AVPlayer，等于在 App 内做了一层极轻的代理。
+final class HLSProxy: NSObject, AVAssetResourceLoaderDelegate {
+
+    static let scheme = "xproxy"
+
+    private static var holders: [String: HLSProxy] = [:]
+    private static let lock = DispatchQueue(label: "hls.proxy.holders")
+
+    private var base: URL?
+
+    static func asset(_ url: URL) -> AVURLAsset {
+        guard var comp = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return AVURLAsset(url: url)
+        }
+        comp.scheme = scheme
+        guard let proxyURL = comp.url else { return AVURLAsset(url: url) }
+
+        let a = AVURLAsset(url: proxyURL)
+        let p = HLSProxy()
+        p.base = url
+        lock.sync { holders[url.absoluteString] = p }
+        a.resourceLoader.setDelegate(p, queue: DispatchQueue(label: "hls.proxy.delegate"))
+        return a
+    }
+
+    func resourceLoader(_ loader: AVAssetResourceLoader,
+                        shouldWaitForLoadingOfRequestedResource req: AVAssetResourceLoadingRequest) -> Bool {
+        guard var comp = URLComponents(url: req.request.url, resolvingAgainstBaseURL: false),
+              comp.scheme == HLSProxy.scheme else { return false }
+        comp.scheme = base?.scheme ?? "https"
+        guard let real = comp.url else { return false }
+
+        var r = URLRequest(url: real)
+        r.timeoutInterval = 25
+        r.setValue(WencaiClient.userAgent, forHTTPHeaderField: "User-Agent")
+        r.setValue(WencaiClient.base + "/", forHTTPHeaderField: "Referer")
+        r.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+
+        URLSession.shared.dataTask(with: r) { data, resp, err in
+            if let err = err {
+                req.finishLoading(with: err)
+                return
+            }
+            guard let data = data, let http = resp as? HTTPURLResponse else {
+                req.finishLoading(with: NSError(domain: HLSProxy.scheme, code: -1,
+                                                userInfo: [NSLocalizedDescriptionKey: "没拿到数据"]))
+                return
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                req.finishLoading(with: NSError(domain: HLSProxy.scheme, code: http.statusCode,
+                                                userInfo: [NSLocalizedDescriptionKey: "源站 HTTP \(http.statusCode)"]))
+                return
+            }
+
+            var payload = data
+            var mime = http.mimeType ?? "application/octet-stream"
+            if let text = String(data: data, encoding: .utf8), text.hasPrefix("#EXTM3U") {
+                payload = self.rewrite(text, base: real).data(using: .utf8) ?? data
+                mime = "application/vnd.apple.mpegurl"
+            }
+
+            if let ci = req.contentInformationRequest {
+                ci.isByteRangeAccessSupported = true
+                ci.contentLength = Int64(payload.count)
+                ci.contentType = mime
+            }
+            if let dr = req.dataRequest {
+                var out = payload
+                let off = Int(dr.requestedOffset)
+                let len = dr.requestedLength
+                if off > 0 || len > 0 {
+                    let start = min(max(off, 0), payload.count)
+                    let end = len > 0 ? min(start + len, payload.count) : payload.count
+                    out = payload.subdata(in: start..<max(start, end))
+                }
+                dr.respond(with: out)
+            }
+            req.finishLoading()
+        }.resume()
+        return true
+    }
+
+    /// 把 m3u8 里所有地址（多码率清单 + 分片）都改成自定义 scheme，保证后续请求也带同一套头
+    private func rewrite(_ text: String, base: URL) -> String {
+        text.components(separatedBy: "\n").map { line -> String in
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty || t.hasPrefix("#") { return line }
+            guard let abs = URL(string: t, relativeTo: base)?.absoluteURL,
+                  var c = URLComponents(url: abs, resolvingAgainstBaseURL: false) else { return line }
+            c.scheme = HLSProxy.scheme
+            return c.string ?? line
+        }.joined(separator: "\n")
+    }
 }
