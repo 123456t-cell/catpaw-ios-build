@@ -28,6 +28,15 @@ struct PlayerView: View {
 
     @State private var locked = false
     @State private var hideTask: Task<Void, Never>?
+    // 触摸状态机：按下 -> 等 0.9 秒 或 位移超阈值 -> 判定为倍速 / 滑动 / 点击
+    @State private var touchStart: CGPoint = .zero
+    @State private var touchMoved = false
+    @State private var boostOn = false
+    @State private var holdTask: Task<Void, Never>?
+    @State private var tapTask: Task<Void, Never>?
+    @State private var lastTapAt: Date = .distantPast
+    @State private var lockVisible = false
+    @State private var lockTask: Task<Void, Never>?
     @State private var lastSave: Double = 0
 
     @AppStorage("dm.gap") private var dmGap: Double = 1.9
@@ -72,34 +81,13 @@ struct PlayerView: View {
             // 手势层：左右滑调进度 / 左半屏上下滑亮度 / 右半屏上下滑音量 / 双击暂停 / 长按 2 倍速
             Color.clear
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    guard !locked else { return }
-                    togglePlay()
-                    flash(isPlaying ? "播放" : "暂停")
-                }
-                .onTapGesture {
-                    guard !locked else { return }
-                    withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
-                    if showControls { scheduleHide() }
-                }
-                .onLongPressGesture(minimumDuration: 0.9, maximumDistance: 30) {
-                    guard !locked else { return }
-                    boostStart()
-                } onPressingChanged: { pressing in
-                    if !pressing { boostStop() }
-                }
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 12)
-                        .onChanged { value in
-                            guard !locked else { return }
-                            handleDrag(value)
-                        }
-                        .onEnded { value in
-                            guard !locked else { return }
-                            endDrag(value)
-                        }
+                .gesture(
+                    // 只用一个手势，点击 / 双击 / 长按倍速 / 上下滑 / 左右滑 全在这里分流，
+                    // 免得长按和上下滑同时抢触摸（以前按下去调亮度的同时就进倍速了）
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { v in touchChanged(v) }
+                        .onEnded { v in touchEnded(v) }
                 )
-                .allowsHitTesting(!locked)
 
             // 快进预览
             if dragging {
@@ -209,7 +197,8 @@ struct PlayerView: View {
                 .background(Circle().fill(Color.black.opacity(locked ? 0.5 : 0.38)))
         }
         .buttonStyle(.plain)
-        .opacity(locked || showControls ? 1 : 0)
+        .opacity(locked ? (lockVisible ? 1 : 0) : (showControls ? 1 : 0))
+        .allowsHitTesting(locked ? lockVisible : true)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .padding(.leading, 8)
     }
@@ -217,12 +206,25 @@ struct PlayerView: View {
     private func toggleLock() {
         locked.toggle()
         hideTask?.cancel()
+        lockTask?.cancel()
         if locked {
             withAnimation(.easeInOut(duration: 0.2)) { showControls = false }
-            flash("屏幕已锁定")
+            showLockBadge()          // 图标亮 2.5 秒自己淡出，之后点屏幕能再唤出来
         } else {
+            lockVisible = false
             withAnimation(.easeInOut(duration: 0.2)) { showControls = true }
             scheduleHide()
+        }
+    }
+
+    /// 锁定后锁图标不常驻，避免挡着画面
+    private func showLockBadge() {
+        withAnimation(.easeOut(duration: 0.15)) { lockVisible = true }
+        lockTask?.cancel()
+        lockTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.3)) { lockVisible = false }
         }
     }
 
@@ -361,6 +363,94 @@ struct PlayerView: View {
     }
 
     // MARK: - 动作
+
+    // MARK: - 触摸状态机
+
+    private func touchChanged(_ v: DragGesture.Value) {
+        if locked { return }
+
+        // 本次手势第一次回调：起一个 0.9 秒的计时器
+        if holdTask == nil, mode == nil, !touchMoved, !boostOn {
+            touchStart = v.startLocation
+            touchMoved = false
+            let task = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                guard !Task.isCancelled else { return }
+                guard !touchMoved, !locked, mode == nil else { return }
+                boostOn = true
+                boostStart()
+            }
+            holdTask = task
+        }
+
+        // 已经进倍速，这整段手势不再管亮度和音量
+        if boostOn { return }
+
+        guard !touchMoved else {
+            handleDrag(v)
+            return
+        }
+        let dx = abs(v.translation.width)
+        let dy = abs(v.translation.height)
+        guard dx > 12 || dy > 12 else { return }   // 还在 0.9 秒窗口里，先不动
+
+        touchMoved = true
+        holdTask?.cancel()
+        holdTask = nil
+        handleDrag(v)
+    }
+
+    private func touchEnded(_ v: DragGesture.Value) {
+        holdTask?.cancel()
+        holdTask = nil
+
+        if locked {
+            resetTouch()
+            showLockBadge()
+            return
+        }
+        if boostOn {
+            boostStop()
+            boostOn = false
+            resetTouch()
+            return
+        }
+        if !touchMoved {
+            resetTouch()
+            handleTap()          // 没移动就是一次点击
+            return
+        }
+        endDrag(v)
+        resetTouch()
+    }
+
+    private func resetTouch() {
+        touchMoved = false
+        mode = nil
+        lastTranslation = 0
+        dragging = false
+        dragSeconds = 0
+    }
+
+    /// 单击显示控件、双击立即暂停（双击不给任何文字提示）
+    private func handleTap() {
+        let now = Date()
+        if now.timeIntervalSince(lastTapAt) < 0.35 {
+            lastTapAt = .distantPast
+            tapTask?.cancel()
+            tapTask = nil
+            togglePlay()
+            return
+        }
+        lastTapAt = now
+        tapTask?.cancel()
+        tapTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+            if showControls { scheduleHide() } else { hideTask?.cancel() }
+        }
+    }
 
     /// 手势判定：先看主方向，横向滑进度，纵向按左半屏亮度 / 右半屏音量
     private func handleDrag(_ v: DragGesture.Value) {
@@ -628,6 +718,13 @@ final class DanmakuCanvas: UIView {
     private var active: [Int: CATextLayer] = [:]
     private var pool: [CATextLayer] = []
     private var lastTime: Double = -1
+    /// 下一条待投递的弹幕下标；只前进不回退，保证每条只投一次
+    private var cursor: Int = 0
+    /// 每条轨道下一次可用的时间点
+    private var laneFree: [Double] = []
+    /// 每条弹幕的退场时间
+    private var endAt: [Int: Double] = [:]
+    private var frozen: Bool = false
 
     // 弹幕调节：字号 / 透明度 / 速度 / 显示区域
     var fontSize: CGFloat = 16 {
@@ -689,68 +786,121 @@ final class DanmakuCanvas: UIView {
     @objc private func tick() {
         guard enabled, bounds.width > 1, let p = player else { return }
         let t = p.currentTime().seconds
-        guard t.isFinite, t > 0 else { return }
-        // 暂停或者没推进就不动，省得白刷
-        if abs(t - lastTime) < 0.001 { return }
+        guard t.isFinite else { return }
+
+        // 暂停时把整个图层的时间冻住，弹幕停在原地，恢复后接着飘
+        let playing = p.rate > 0.01 && p.timeControlStatus == .playing
+        setFrozen(!playing)
+        guard playing else { return }
+
+        // 第一次播、拖动进度条、跳转，都重新铺一屏
+        if lastTime < 0 || t < lastTime - 0.4 || t > lastTime + 3.0 {
+            lastTime = t
+            rebuild(at: t)
+            deliver(to: t)
+            return
+        }
         lastTime = t
-        render(at: t)
+        deliver(to: t)
+        collect(t)
     }
 
-    private func render(at t: Double) {
+    /// 一条弹幕投递之后位置就交给 Core Animation 自己插值，不再每帧重算，
+    /// 所以不会出现跳轨、闪一下又出现的情况
+    private func spawn(_ d: Danmaku, lane: Int, elapsed: Double,
+                       width wd: CGFloat, screen w: CGFloat, span: Double) {
+        let l = textLayer(for: d)
+        let y = 44 + CGFloat(lane) * (fontSize * laneGap)
+        let total = Double(w + wd)
+        let done = min(max(elapsed / span, 0), 0.98)
+        let fromX = w - CGFloat(total * done)
+        let remain = max(0.05, span * (1 - done))
+
+        l.removeAnimation(forKey: "scroll")
+        l.position = CGPoint(x: fromX, y: y)
+
+        let a = CABasicAnimation(keyPath: "position.x")
+        a.fromValue = fromX
+        a.toValue = -wd
+        a.duration = remain
+        a.timingFunction = CAMediaTimingFunction(name: .linear)
+        a.isRemovedOnCompletion = false
+        a.fillMode = .forwards
+        l.add(a, forKey: "scroll")
+
+        active[d.id] = l
+        endAt[d.id] = d.time + span
+    }
+
+    /// 按时间轴顺序投递：游标只往前，一条弹幕只投一次
+    private func deliver(to t: Double) {
         let w = bounds.width
-        let lanes = laneCount()
         let span = max(speed, 3)
         let pxPerSec = Double(w + 300) / span
-
-        // 每帧从窗口起点重放一遍轨道分配：同样的输入给出同样的结果，不会跳轨。
-        // 一条弹幕的尾巴完全进画面之前，同一条轨道不再排下一条 —— 这就是防重叠。
-        var laneFree = [Double](repeating: -1_000_000, count: max(lanes, 1))
-        var laneOf: [Int: Int] = [:]
-        var picked: [Danmaku] = []
-        var idx = lowerBound(t - span)
         let cap = max(density, 10)
+        var guardCount = 0
 
-        while idx < comments.count, picked.count < cap {
-            let d = comments[idx]
+        while cursor < comments.count {
+            let d = comments[cursor]
             if d.time > t { break }
-            let myWidth = width(at: idx)
-            idx += 1
-            if laneOf[d.id] != nil { continue }
+            let myWidth = width(at: cursor)
+            cursor += 1
+            guardCount += 1
+            if guardCount > 300 { break }
 
-            var lane = -1
-            for i in 0..<laneFree.count where laneFree[i] <= d.time {
-                lane = i
-                break
-            }
-            if lane < 0 { continue }   // 轨道都占着，这条直接丢掉
-
-            laneFree[lane] = d.time + Double(myWidth) / pxPerSec + 0.6
-            laneOf[d.id] = lane
-            picked.append(d)
+            // 同屏条数满了就丢，跳过的都是已经飘了一半的，不补
+            if active.count >= cap, t - d.time > 0.02 { continue }
+            guard let lane = assignLane(d.time, width: myWidth, pxPerSec: pxPerSec) else { continue }
+            spawn(d, lane: lane, elapsed: max(0, t - d.time), width: myWidth, screen: w, span: span)
         }
+    }
 
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for d in picked {
-            guard let lane = laneOf[d.id] else { continue }
-            let progress = (t - d.time) / span
-            let x = w + 30 - CGFloat(progress) * (w + 300)
-            let y = 44 + CGFloat(lane) * (fontSize * laneGap)
-            let layer = textLayer(for: d)
-            layer.position = CGPoint(x: x, y: y)
+    /// 找一条尾巴已经完全进画面的轨道；都占着就返回 nil（这条丢掉）
+    private func assignLane(_ time: Double, width wd: CGFloat, pxPerSec: Double) -> Int? {
+        let n = laneCount()
+        if laneFree.count != n {
+            laneFree = [Double](repeating: -1_000_000, count: n)
         }
-        CATransaction.commit()
+        for i in 0..<n where laneFree[i] <= time {
+            laneFree[i] = time + Double(wd) / pxPerSec + 0.5
+            return i
+        }
+        return nil
+    }
 
-        var live = Set<Int>()
-        for d in picked { live.insert(d.id) }
-
-        // 已经飞出窗口的回收进池子
+    private func collect(_ t: Double) {
         var stale: [Int] = []
-        for cid in active.keys where !live.contains(cid) { stale.append(cid) }
+        for (cid, end) in endAt where end < t { stale.append(cid) }
         for cid in stale {
             guard let l = active.removeValue(forKey: cid) else { continue }
+            l.removeAnimation(forKey: "scroll")
             l.isHidden = true
             pool.append(l)
+            endAt.removeValue(forKey: cid)
+        }
+    }
+
+    private func rebuild(at t: Double) {
+        recycleAll()
+        let span = max(speed, 3)
+        cursor = lowerBound(max(0, t - span - 1))
+        laneFree = []
+    }
+
+    /// 用 CALayer 的 speed/timeOffset 冻结时间轴（苹果官方推荐的暂停动画办法）
+    private func setFrozen(_ f: Bool) {
+        guard f != frozen else { return }
+        frozen = f
+        if f {
+            let paused = layer.convertTime(CACurrentMediaTime(), from: nil)
+            layer.speed = 0
+            layer.timeOffset = paused
+        } else {
+            let paused = layer.timeOffset
+            layer.speed = 1
+            layer.timeOffset = 0
+            layer.beginTime = 0
+            layer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - paused
         }
     }
 
@@ -825,11 +975,14 @@ final class DanmakuCanvas: UIView {
 
     private func recycleAll() {
         for (_, l) in active {
+            l.removeAnimation(forKey: "scroll")
             l.isHidden = true
             l.name = nil      // 清掉标记，下次一定会按新字号重设
             pool.append(l)
         }
         active.removeAll()
+        endAt.removeAll()
+        laneFree = []
         lastTime = -1
     }
 
