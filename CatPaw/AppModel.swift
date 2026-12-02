@@ -46,15 +46,11 @@ final class AppModel: ObservableObject {
         if let site = localSites.first { selectedSite = site }
     }
 
-    /// 内置「文采秒播」，排在量子后面，纯 App 内请求，不需要电脑
+    /// 内置「文采秒播」，作为默认源放在第一位，纯 App 内请求，不需要电脑
     private func installWencai() {
-        if let idx = localSites.firstIndex(where: { $0.api == AppModel.wencaiAPI }) {
-            localSites[idx] = Site(key: AppModel.wencaiKey, name: "文采秒播", api: AppModel.wencaiAPI, type: "3")
-            saveLocalSites()
-            return
-        }
-        let pos = localSites.isEmpty ? 0 : 1
-        localSites.insert(Site(key: AppModel.wencaiKey, name: "文采秒播", api: AppModel.wencaiAPI, type: "3"), at: min(pos, localSites.count))
+        let site = Site(key: AppModel.wencaiKey, name: "文采秒播", api: AppModel.wencaiAPI, type: "3")
+        localSites.removeAll { $0.api == AppModel.wencaiAPI }
+        localSites.insert(site, at: 0)
         saveLocalSites()
     }
 
