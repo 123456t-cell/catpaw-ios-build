@@ -49,6 +49,8 @@ struct DetailView: View {
 
     // 小窗控件自动淡出
     @State private var locked = false
+    @State private var lockDim = false
+    @State private var lockTask: Task<Void, Never>?
     @State private var chrome = true
     @State private var chromeTask: Task<Void, Never>?
 
@@ -598,6 +600,8 @@ struct DetailView: View {
                                 .fill(Color.white.opacity(locked ? 0.30 : 0.18)))
                             .overlay(RoundedRectangle(cornerRadius: 9)
                                 .stroke(Color.white.opacity(0.38), lineWidth: 0.5))
+                            .opacity(lockDim ? 0.15 : 1)
+                            .animation(.easeOut(duration: 0.35), value: lockDim)
                     }
                     .buttonStyle(.plain)
                     .contentShape(Rectangle())
@@ -678,13 +682,21 @@ struct DetailView: View {
 
     private func touchEnded(_ v: DragGesture.Value) {
         if locked {
-            // 锁定状态下按钮万一没接住点击，双击画面任意处也能解锁
-            let now = Date()
-            if !touchMoved, now.timeIntervalSince(lastTapAt) < 0.4 {
-                lastTapAt = .distantPast
-                withAnimation(.easeInOut(duration: 0.18)) { unlock() }
-            } else if !touchMoved {
-                lastTapAt = now
+            // 锁定后按钮已淡出：点一下先点亮，亮着时双击画面也能直接解锁
+            if !touchMoved {
+                if lockDim {
+                    lockDim = false
+                    startLockFade()
+                    lastTapAt = .distantPast
+                } else {
+                    let now = Date()
+                    if now.timeIntervalSince(lastTapAt) < 0.4 {
+                        lastTapAt = .distantPast
+                        withAnimation(.easeInOut(duration: 0.18)) { unlock() }
+                    } else {
+                        lastTapAt = now
+                    }
+                }
             }
             resetTouch()
             return
@@ -781,6 +793,8 @@ struct DetailView: View {
         withAnimation(.easeInOut(duration: 0.25)) { fullscreen = true }
         showCtrl = true
         locked = false
+        lockDim = false
+        lockTask?.cancel()
         chromeTask?.cancel()
         setOrientation(landscape: true)
         scheduleCtrlHide()
@@ -794,6 +808,8 @@ struct DetailView: View {
         withAnimation(.easeInOut(duration: 0.25)) { fullscreen = false }
         showCtrl = true
         locked = false
+        lockDim = false
+        lockTask?.cancel()
         ctrlTask?.cancel()
         chrome = true
         scheduleChrome()
@@ -1087,13 +1103,28 @@ struct DetailView: View {
             ctrlTask?.cancel()
             showCtrl = false
             locked = true
+            startLockFade()
         }
     }
 
     private func unlock() {
+        lockTask?.cancel()
+        lockTask = nil
+        lockDim = false
         locked = false
         showCtrl = true
         scheduleCtrlHide()
+    }
+
+    /// 锁上后 2.5 秒，锁按钮淡到几乎透明，点画面恢复一下再点才生效
+    private func startLockFade() {
+        lockTask?.cancel()
+        lockDim = false
+        lockTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, locked else { return }
+            lockDim = true
+        }
     }
 
     private func prevEpisode() {
