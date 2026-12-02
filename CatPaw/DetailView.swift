@@ -399,7 +399,8 @@ struct DetailView: View {
                 }
             }
                 .statusBarHidden(true)
-        .transition(.opacity)
+                .transition(.opacity)
+        }
     }
 
     // MARK: - 全屏手势
