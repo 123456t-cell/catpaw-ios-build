@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import CoreImage
 import MediaPlayer
 
 struct PlayerView: View {
@@ -50,6 +51,13 @@ struct PlayerView: View {
     @State private var dmHint: String?
     @State private var showPicker = false
     @State private var showDmSettings = false
+    @State private var showQuality = false
+    @State private var fpsText = "读取中"
+
+    // 画质 / 帧率
+    @AppStorage("play.hd") private var hd: Int = 0          // 0 自动 1 高清 2 超清
+    @AppStorage("play.sharp") private var sharp: Bool = false
+    @AppStorage("play.fps60") private var fps60: Bool = false
 
     @AppStorage("dm.size") private var dmSize: Double = 16
     @AppStorage("dm.alpha") private var dmAlpha: Double = 0.92
@@ -182,6 +190,14 @@ struct PlayerView: View {
             DanmakuSettingsView()
                 .presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $showQuality) {
+            QualityView(fpsText: fpsText,
+                        refreshRate: UIScreen.main.maximumFramesPerSecond)
+                .presentationDetents([.medium, .large])
+        }
+        .onChange(of: hd) { _ in reapplyQuality() }
+        .onChange(of: sharp) { _ in reapplyQuality() }
+        .onChange(of: fps60) { _ in reapplyQuality() }
     }
 
     // MARK: - 控件
@@ -283,6 +299,16 @@ struct PlayerView: View {
                 showPicker = true
             } label: {
                 Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(Color.black.opacity(0.5)))
+            }
+
+            Button {
+                showQuality = true
+            } label: {
+                Image(systemName: "wand.and.stars")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(width: 32, height: 32)
@@ -543,6 +569,8 @@ struct PlayerView: View {
         current = 0
         let asset = AVURLAsset(url: item.url)
         let avItem = AVPlayerItem(asset: asset)
+        applyQuality(avItem)
+        readFPS(avItem)
         let p = AVPlayer(playerItem: avItem)
         p.automaticallyWaitsToMinimizeStalling = true
         player = p
@@ -554,6 +582,64 @@ struct PlayerView: View {
             if avItem.status == .failed {
                 failed = true
                 message = avItem.error?.localizedDescription ?? "视频加载失败"
+            }
+        }
+    }
+
+    // MARK: - 画质 / 帧率
+
+    private func reapplyQuality() {
+        guard let it = player?.currentItem else { return }
+        applyQuality(it)
+    }
+
+    /// 清晰度靠告诉播放器「我至少要这一档」，HLS 会自己去换更高的切片
+    private func applyQuality(_ avItem: AVPlayerItem) {
+        switch hd {
+        case 1: avItem.preferredMaximumResolution = CGSize(width: 1920, height: 1080)
+        case 2: avItem.preferredMaximumResolution = CGSize(width: 3840, height: 2160)
+        default: avItem.preferredMaximumResolution = .zero
+        }
+        avItem.videoComposition = makeComposition(avItem)
+    }
+
+    private func makeComposition(_ avItem: AVPlayerItem) -> AVVideoComposition? {
+        guard sharp || fps60 else { return nil }
+        let useSharp = sharp
+        let base = AVVideoComposition(asset: avItem.asset) { request in
+            let src = request.sourceImage
+            var out = src.clampedToExtent()
+            if useSharp,
+               let f = CIFilter(name: "CISharpenLuminance",
+                                parameters: [kCIInputImageKey: out,
+                                             kCIInputSharpnessKey: 0.55]),
+               let o = f.outputImage {
+                // 顺手把压扁的对比度和饱和度补回来一点
+                if let c = CIFilter(name: "CIColorControls",
+                                    parameters: [kCIInputImageKey: o,
+                                                 kCIInputContrastKey: 1.06,
+                                                 kCIInputSaturationKey: 1.05,
+                                                 kCIInputBrightnessKey: 0.0]),
+                   let o2 = c.outputImage {
+                    out = o2.cropped(to: src.extent)
+                } else {
+                    out = o.cropped(to: src.extent)
+                }
+            }
+            request.finish(with: out.cropped(to: src.extent), context: nil)
+        }
+        guard fps60 else { return base }
+        guard let m = base.mutableCopy() as? AVMutableVideoComposition else { return base }
+        m.frameDuration = CMTime(value: 1, timescale: 60)
+        return m
+    }
+
+    private func readFPS(_ avItem: AVPlayerItem) {
+        let asset = avItem.asset
+        DispatchQueue.global(qos: .utility).async {
+            let rate = asset.tracks(withMediaType: .video).first?.nominalFrameRate ?? 0
+            DispatchQueue.main.async {
+                self.fpsText = rate > 1 ? String(format: "%.1f fps", rate) : "未知"
             }
         }
     }
@@ -1405,5 +1491,58 @@ struct PlayerLayerView: UIViewRepresentable {    let player: AVPlayer
 
     func updateUIView(_ uiView: Container, context: Context) {
         uiView.playerLayer.player = player
+    }
+}
+
+// MARK: - 画质与帧率面板
+
+struct QualityView: View {
+    @AppStorage("play.hd") private var hd: Int = 0
+    @AppStorage("play.sharp") private var sharp: Bool = false
+    @AppStorage("play.fps60") private var fps60: Bool = false
+
+    let fpsText: String
+    let refreshRate: Int
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("清晰度", selection: $hd) {
+                        Text("自动").tag(0)
+                        Text("高清 1080P").tag(1)
+                        Text("超清 4K").tag(2)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } header: {
+                    Text("画质增强")
+                } footer: {
+                    Text("跟片源服务器要高一档的码率。m3u8 源大多同时提供好几档，自动档常年给 540P，手动拉到高清会明显干净。4K 档在手机屏上收益不大，流量还会翻倍。")
+                }
+
+                Section {
+                    Toggle("锐化与色彩补偿", isOn: $sharp)
+                } footer: {
+                    Text("逐帧过 Core Image，把压糊的边缘找回来一点，对比度和饱和度也补一点。开起来会多耗电，1080P 以下没压力，4K 片源就别开了。")
+                }
+
+                Section {
+                    Toggle("输出 60 帧调度", isOn: $fps60)
+                    LabeledContent("片源帧率", value: fpsText)
+                    LabeledContent("屏幕刷新率", value: "\(refreshRate) Hz")
+                } footer: {
+                    Text("不做插帧，只是把输出时间基提到 60，动作衔接细一点。片源本身 24/25 帧的话，真实帧数不会变多——这条不接受也没关系。")
+                }
+            }
+            .navigationTitle("画质与帧率")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
     }
 }
