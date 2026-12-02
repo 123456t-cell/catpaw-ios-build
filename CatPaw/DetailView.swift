@@ -1829,7 +1829,8 @@ final class HLSProxy: NSObject, AVAssetResourceLoaderDelegate {
 
     func resourceLoader(_ loader: AVAssetResourceLoader,
                         shouldWaitForLoadingOfRequestedResource req: AVAssetResourceLoadingRequest) -> Bool {
-        guard var comp = URLComponents(url: req.request.url, resolvingAgainstBaseURL: false),
+        guard let reqURL = req.request.url,
+              var comp = URLComponents(url: reqURL, resolvingAgainstBaseURL: false),
               comp.scheme == HLSProxy.scheme else { return false }
         comp.scheme = base?.scheme ?? "https"
         guard let real = comp.url else { return false }
