@@ -12,7 +12,7 @@ struct DetailView: View {
     @State private var loading = true
     @State private var errorText: String?
 
-    // 内嵌播放器
+    // 内嵌播放器（全屏层复用同一个 AVPlayer，不会出现两路声音）
     @State private var player: AVPlayer?
     @State private var currentURL: URL?
     @State private var current: Double = 0
@@ -22,9 +22,27 @@ struct DetailView: View {
     @State private var currentEp: Episode?
     @State private var starting = false
     @State private var tip: String?
+
     @State private var danmakus: [Danmaku] = []
     @State private var dmOn = true
-    @State private var fullItem: PlayItem?
+
+    // 全屏
+    @State private var fullscreen = false
+    @State private var showCtrl = true
+    @State private var ctrlTask: Task<Void, Never>?
+
+    // 全屏手势
+    @State private var mode: DragMode?
+    @State private var startValue: Double = 0
+    @State private var lastTrans: CGFloat = 0
+    @State private var dragSeconds: Double = 0
+    @State private var hud: String?
+    @State private var boostOn = false
+    @State private var touchMoved = false
+    @State private var holdTask: Task<Void, Never>?
+    @State private var tapTask: Task<Void, Never>?
+    @State private var lastTapAt: Date = .distantPast
+
     @State private var lastSave: Double = 0
 
     @AppStorage("dm.size") private var dmSize: Double = 16
@@ -34,33 +52,41 @@ struct DetailView: View {
     @AppStorage("dm.gap") private var dmGap: Double = 1.9
     @AppStorage("dm.density") private var dmDensity: Double = 60
 
+    private enum DragMode { case seek, brightness, volume }
+
     private let ticker = Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()
 
     private var display: Vod { full ?? vod }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                screen
+        ZStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    screen
 
-                VStack(alignment: .leading, spacing: 14) {
-                    titleRow
-                    episodeSection
-                    introText
+                    VStack(alignment: .leading, spacing: 14) {
+                        titleRow
+                        episodeSection
+                        introText
+                    }
+                    .padding(.top, 12)
                 }
-                .padding(.top, 12)
+                .padding(.bottom, 120)
             }
-            .padding(.bottom, 120)
+            .background(Color.black.ignoresSafeArea())
+
+            if fullscreen {
+                fullLayer
+            }
         }
-        .background(Color.black.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(item: $fullItem) { item in
-            PlayerView(item: item)
-        }
+        .statusBarHidden(fullscreen)
+        .navigationBarHidden(fullscreen)
         .onReceive(ticker) { _ in sync() }
         .task { await load() }
         .onDisappear {
             player?.pause()
+            ctrlTask?.cancel()
         }
         .alert("播放失败", isPresented: .init(get: { tip != nil }, set: { if !$0 { tip = nil } })) {
             Button("好", role: .cancel) { tip = nil }
@@ -75,7 +101,7 @@ struct DetailView: View {
         ZStack {
             Color.black
 
-            if let p = player {
+            if let p = player, !fullscreen {
                 PlayerLayerView(player: p)
                 if dmOn, !danmakus.isEmpty {
                     DanmakuLayer(player: p, comments: danmakus, enabled: dmOn,
@@ -83,7 +109,7 @@ struct DetailView: View {
                                  speed: dmSpeed, area: CGFloat(dmArea),
                                  laneGap: CGFloat(dmGap), density: Int(dmDensity))
                 }
-            } else {
+            } else if player == nil {
                 Color.white.opacity(0.05)
                 VStack(spacing: 10) {
                     if starting {
@@ -102,7 +128,7 @@ struct DetailView: View {
                 }
             }
 
-            if let p = player, !playing {
+            if player != nil, !playing, !fullscreen {
                 Button {
                     toggle()
                 } label: {
@@ -128,7 +154,7 @@ struct DetailView: View {
                     }
                     Spacer()
                     controlButton(dmOn ? "text.bubble.fill" : "text.bubble") { dmOn.toggle() }
-                    controlButton("arrow.up.left.and.arrow.down.right") { openFull() }
+                    controlButton("arrow.up.left.and.arrow.down.right") { enterFull() }
                 }
                 .padding(8)
 
@@ -156,9 +182,6 @@ struct DetailView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 0) {
-            LinearGradient(colors: [.clear, .black.opacity(0.6)],
-                           startPoint: .top, endPoint: .bottom)
-                .frame(height: 10)
             HStack(spacing: 6) {
                 Text(fmt(current))
                     .font(.system(size: 10, weight: .medium))
@@ -189,8 +212,254 @@ struct DetailView: View {
         .background(
             LinearGradient(colors: [.clear, .black.opacity(0.5)],
                            startPoint: .top, endPoint: .bottom)
-                .padding(.top, -34)
+                .padding(.top, -30)
         )
+    }
+
+    // MARK: - 全屏层（就地放大，不跳页面）
+
+    private var fullLayer: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if let p = player {
+                PlayerLayerView(player: p).ignoresSafeArea()
+            }
+
+            if dmOn, !danmakus.isEmpty {
+                DanmakuLayer(player: player, comments: danmakus, enabled: dmOn,
+                             fontSize: CGFloat(dmSize), alpha: CGFloat(dmAlpha),
+                             speed: dmSpeed, area: CGFloat(dmArea),
+                             laneGap: CGFloat(dmGap), density: Int(dmDensity))
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
+
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { v in touchChanged(v) }
+                        .onEnded { v in touchEnded(v) }
+                )
+
+            if mode == .seek, dragSeconds != 0 {
+                VStack(spacing: 6) {
+                    Text(dragSeconds >= 0 ? "+\(Int(dragSeconds)) 秒" : "\(Int(dragSeconds)) 秒")
+                        .font(.system(size: 22, weight: .bold))
+                    Text(fmt(current + dragSeconds) + " / " + fmt(duration))
+                        .font(.system(size: 13))
+                        .foregroundColor(.white.opacity(0.75))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+                .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.65)))
+            }
+
+            if let hud = hud, mode != .seek {
+                Text(hud)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.66)))
+            }
+
+            VStack {
+                if showCtrl {
+                    HStack(spacing: 10) {
+                        Button {
+                            exitFull()
+                        } label: {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(Color.black.opacity(0.5)))
+                        }
+                        .buttonStyle(.plain)
+
+                        if let ep = currentEp {
+                            Text("\(display.vod_name) · \(ep.title)")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.white.opacity(0.85))
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        if boostOn {
+                            Text("2×")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(Color.black.opacity(0.55)))
+                        }
+                        controlButton(dmOn ? "text.bubble.fill" : "text.bubble") { dmOn.toggle() }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                }
+
+                Spacer()
+
+                if showCtrl {
+                    bottomBar
+                        .padding(.bottom, 18)
+                }
+            }
+        }
+        .statusBarHidden(true)
+        .transition(.opacity)
+    }
+
+    // MARK: - 全屏手势
+
+    private func touchChanged(_ v: DragGesture.Value) {
+        if holdTask == nil, mode == nil, !touchMoved, !boostOn {
+            let task = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                guard !Task.isCancelled else { return }
+                guard !touchMoved, mode == nil, playing else { return }
+                boostOn = true
+                player?.rate = 2.0
+            }
+            holdTask = task
+        }
+
+        if boostOn { return }
+
+        guard !touchMoved else {
+            applyDrag(v)
+            return
+        }
+        guard abs(v.translation.width) > 12 || abs(v.translation.height) > 12 else { return }
+        touchMoved = true
+        holdTask?.cancel()
+        holdTask = nil
+        applyDrag(v)
+    }
+
+    private func touchEnded(_ v: DragGesture.Value) {
+        holdTask?.cancel()
+        holdTask = nil
+
+        if boostOn {
+            if let p = player { p.rate = playing ? 1.0 : 0.0 }
+            boostOn = false
+            resetTouch()
+            return
+        }
+        if !touchMoved {
+            resetTouch()
+            handleTap()
+            return
+        }
+        if mode == .seek, dragSeconds != 0 {
+            let target = min(max(current + dragSeconds, 0), max(duration - 1, 0))
+            player?.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+            current = target
+        }
+        resetTouch()
+    }
+
+    private func resetTouch() {
+        mode = nil
+        lastTrans = 0
+        dragSeconds = 0
+        touchMoved = false
+        withAnimation(.easeOut(duration: 0.2)) { hud = nil }
+    }
+
+    private func handleTap() {
+        let now = Date()
+        if now.timeIntervalSince(lastTapAt) < 0.35 {
+            lastTapAt = .distantPast
+            tapTask?.cancel()
+            tapTask = nil
+            toggle()
+            return
+        }
+        lastTapAt = now
+        tapTask?.cancel()
+        tapTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { showCtrl.toggle() }
+            if showCtrl { scheduleCtrlHide() } else { ctrlTask?.cancel() }
+        }
+    }
+
+    private func applyDrag(_ v: DragGesture.Value) {
+        if mode == nil {
+            if abs(v.translation.width) > abs(v.translation.height) {
+                mode = .seek
+            } else if v.startLocation.x < UIScreen.main.bounds.width / 2 {
+                mode = .brightness
+                startValue = Double(UIScreen.main.brightness)
+            } else {
+                mode = .volume
+                startValue = Double(VolumeControl.value)
+            }
+            lastTrans = 0
+        }
+        guard let m = mode else { return }
+
+        switch m {
+        case .seek:
+            let w = max(UIScreen.main.bounds.width, 1)
+            dragSeconds = Double(v.translation.width) / Double(w) * 150
+        case .brightness, .volume:
+            let h = max(UIScreen.main.bounds.height, 1)
+            let step = Double(v.translation.height - lastTrans) / Double(h)
+            lastTrans = v.translation.height
+            let target = min(max(startValue - step, 0.02), 1.0)
+            startValue = target
+            if m == .brightness {
+                UIScreen.main.brightness = CGFloat(target)
+                hud = "☀️ \(Int(target * 100))%"
+            } else {
+                VolumeControl.value = Float(target)
+                hud = "🔊 \(Int(target * 100))%"
+            }
+        }
+    }
+
+    // MARK: - 进出全屏
+
+    private func enterFull() {
+        guard player != nil else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { fullscreen = true }
+        showCtrl = true
+        setOrientation(landscape: true)
+        scheduleCtrlHide()
+    }
+
+    private func exitFull() {
+        if boostOn, let p = player {
+            p.rate = playing ? 1.0 : 0.0
+            boostOn = false
+        }
+        withAnimation(.easeInOut(duration: 0.25)) { fullscreen = false }
+        showCtrl = true
+        ctrlTask?.cancel()
+        setOrientation(landscape: false)
+    }
+
+    private func scheduleCtrlHide() {
+        ctrlTask?.cancel()
+        ctrlTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.28)) { showCtrl = false }
+        }
+    }
+
+    private func setOrientation(landscape: Bool) {
+        if #available(iOS 16.0, *) {
+            guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait))
+        }
     }
 
     // MARK: - 标题行
@@ -315,7 +584,6 @@ struct DetailView: View {
             errorText = error.localizedDescription
         }
         loading = false
-        // 进详情页直接起播第一集
         if let first = lines.first?.episodes.first {
             await start(at: first)
         }
@@ -393,19 +661,6 @@ struct DetailView: View {
         playing = p.rate > 0
     }
 
-    private func openFull() {
-        guard let ep = currentEp, let link = currentURL else { return }
-        fullItem = PlayItem(url: link,
-                            title: "\(display.vod_name) · \(ep.title)",
-                            vodId: display.id,
-                            vodName: display.vod_name,
-                            vodPic: display.vod_pic,
-                            siteAPI: site?.api ?? "",
-                            siteName: site?.name ?? "",
-                            episode: ep.title,
-                            startAt: current)
-    }
-
     private func sync() {
         guard let p = player, let it = p.currentItem else { return }
         let d = it.duration.seconds
@@ -416,11 +671,11 @@ struct DetailView: View {
         }
         playing = p.timeControlStatus == .playing
 
-        if duration > 0, currentEp != nil, abs(current - lastSave) >= 5 {
+        if duration > 0, let ep = currentEp, abs(current - lastSave) >= 5 {
             lastSave = current
             WatchStore.update(vodId: display.id,
                               siteAPI: site?.api ?? "",
-                              episode: currentEp?.title,
+                              episode: ep.title,
                               progress: current,
                               duration: duration)
         }
