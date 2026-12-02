@@ -201,6 +201,7 @@ struct HomeView: View {
 struct HistoryView: View {
     @EnvironmentObject var model: AppModel
     @State private var list: [HistoryEntry] = []
+    @State private var showClear = false
 
     var body: some View {
         List {
@@ -256,11 +257,15 @@ struct HistoryView: View {
         .toolbar {
             if !list.isEmpty {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("清空") {
-                        WatchStore.clear()
-                        list = []
-                    }
+                    Button("清空") { showClear = true }
                 }
+            }
+        }
+        .alert("清空所有观看记录？", isPresented: $showClear) {
+            Button("取消", role: .cancel) {}
+            Button("清空", role: .destructive) {
+                WatchStore.clear()
+                list = []
             }
         }
         .onAppear { list = WatchStore.all() }

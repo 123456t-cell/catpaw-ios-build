@@ -22,6 +22,8 @@ struct RootView: View {
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var showAdd = false
+    @State private var showClearHistory = false
+    @State private var historyCount = 0
 
     var body: some View {
         NavigationStack {
@@ -74,6 +76,19 @@ struct SettingsView: View {
                     Button("恢复量子接口") { model.installBuiltins() }
                 }
 
+                Section("观看记录") {
+                    HStack {
+                        Text("记录条数")
+                        Spacer()
+                        Text("\(historyCount)").foregroundColor(.secondary)
+                    }
+                    Button(role: .destructive) {
+                        showClearHistory = true
+                    } label: {
+                        Text("清空观看记录")
+                    }
+                }
+
                 Section("说明") {
                     Text("全部走苹果CMS v10 采集接口直连，不需要任何服务器。默认内置「量子」，搜索和播放都可用。")
                         .font(.system(size: 12.5))
@@ -85,6 +100,16 @@ struct SettingsView: View {
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { historyCount = WatchStore.all().count }
+            .alert("清空所有观看记录？", isPresented: $showClearHistory) {
+                Button("取消", role: .cancel) {}
+                Button("清空", role: .destructive) {
+                    WatchStore.clear()
+                    historyCount = 0
+                }
+            } message: {
+                Text("清空后首页的「继续观看」也会一起消失，不可恢复。")
+            }
             .sheet(isPresented: $showAdd) {
                 AddCMSView()
                     .environmentObject(model)

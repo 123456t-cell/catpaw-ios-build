@@ -280,6 +280,17 @@ enum MtqClient {
         return arr.compactMap { decodeVod(vodDict($0)) }.filter { $0.id != "0" }
     }
 
+    private static func flagKey(_ s: String) -> String {
+        s.replacingOccurrences(of: "\u{200B}", with: "")
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .replacingOccurrences(of: "\u{00A0}", with: "")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .joined()
+    }
+
+    /// 太奇内置 4K（zijianm3u8）的解析器，配置里没带 parse_api 时兜底
+    static let kZiJian = "https://vip1.123jx.vip/api/?key=d7e005928b3744a494a75f0259d83de5&url="
+
     static func detail(id: String) async throws -> Vod {
         let c = try await config()
         let apkPath = "/data/app/~~mLGfF_Nezy4R4TqUevJVlg==/" + c.pkId + "-NlNuzFF6p4657CBJv-ue4Q==/base.apk"
@@ -291,21 +302,37 @@ enum MtqClient {
 
         // 每条线路是「第N集$地址#第N集$地址」，拼成 vod_play_from / vod_play_url 交给现成的解析器
         let players = info["vod_url_with_player"] as? [[String: Any]] ?? []
-        var flags: [String] = []
+        var sentinel: [String] = []
         var groups: [String] = []
+        var usedKeys = Set<String>()
         parseByFlag.removeAll()
         for p in players {
             let code = p["code"] as? String ?? ""
-            let name = (p["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-            let flag = name.isEmpty ? code : name
+            let name = (p["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var flag = name.isEmpty ? code : name
             guard !flag.isEmpty else { continue }
-            let parse = p["parse_api"] as? String ?? ""
             let eps = splitEps(p["url"] as? String ?? "")
             guard !eps.isEmpty else { continue }
-            if !parse.isEmpty { parseByFlag[flag] = parse }
-            flags.append(flag)
+
+            // 同一个名字可能出现两次，撞名时补序号，保证 vod_play_from 与解析地址一一对应
+            if usedKeys.contains(flagKey(flag)) {
+                var n = 2
+                while usedKeys.contains(flagKey("\(flag)#\(n)")) { n += 1 }
+                flag = "\(flag)#\(n)"
+            }
+            usedKeys.insert(flagKey(flag))
+
+            var parse = (p["parse_api"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if parse.isEmpty {
+                parse = (p["extra_parse_api"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if parse.isEmpty && code.lowercased().contains("zijian") { parse = kZiJian }
+            if !parse.isEmpty { parseByFlag[flagKey(flag)] = parse }
+
+            sentinel.append(flag)
             groups.append(eps.map { "\($0.0)$\($0.1)" }.joined(separator: "#"))
         }
+        let flags = sentinel
 
         var d = vodDict(info)
         d["vod_id"] = id
@@ -321,10 +348,20 @@ enum MtqClient {
         let u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = u.lowercased()
         if lower.hasPrefix("http") && (lower.contains(".m3u8") || lower.contains(".mp4")) { return u }
-        guard let parse = parseByFlag[flag], parse.contains("?url=") else {
+
+        // 线路名匹配：先规范化精确匹配，再退到包含匹配，最后按密文前缀兜底
+        var parse = parseByFlag[flagKey(flag)]
+        if parse == nil {
+            let k = flagKey(flag)
+            parse = parseByFlag.first { $0.key == k || $0.key.contains(k) || k.contains($0.key) }?.value
+        }
+        if parse == nil, lower.hasPrefix("zijian_") || lower.contains("zijian") {
+            parse = kZiJian
+        }
+        guard let p = parse, p.contains("?url=") else {
             throw MtqError.message("这一集没有可用线路")
         }
-        let txt = try await send(parse + u, body: nil)
+        let txt = try await send(p + u, body: nil)
         if let o = try? JSONSerialization.jsonObject(with: Data(txt.utf8)) as? [String: Any] {
             if let out = o["url"] as? String, !out.isEmpty { return out }
             if let out = (o["data"] as? [String: Any])?["url"] as? String, !out.isEmpty { return out }
