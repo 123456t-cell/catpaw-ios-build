@@ -1,0 +1,240 @@
+import Foundation
+
+enum MtqError: LocalizedError {
+    case message(String)
+
+    var errorDescription: String? {
+        if case .message(let m) = self { return m }
+        return nil
+    }
+}
+
+/// 「太奇|秒播」（AppV7 / 蒙太奇）源：明文先由 crypto.php 加密，业务响应再由 crypto.php 解密，全部在客户端完成。
+enum MtqClient {
+    static let apiTag = "mtq://builtin"
+
+    private static let cryptoURL = "http://103.36.222.35:9595/wexfnwshinidie/appv7/crypto.php"
+    private static let keyId = "AppV7Mtq"
+
+    struct Cfg {
+        var host = ""
+        var version = ""
+        var versionNumber = ""
+        var pkId = ""
+        var buildTime = ""
+        var platform = "android"
+        var platformVersion = ""
+        var userAgent = "okhttp/4.12.0"
+        var signMd5 = ""
+        var apkLength = ""
+    }
+
+    private static var cfg: Cfg?
+    private static var parseByFlag: [String: String] = [:]
+
+    // MARK: - 网络
+
+    private static func send(_ url: String, body: Data?, headers: [String: String] = [:]) async throws -> String {
+        guard let u = URL(string: url) else { throw MtqError.message("地址不合法") }
+        var req = URLRequest(url: u)
+        req.timeoutInterval = 25
+        if let body = body {
+            req.httpMethod = "POST"
+            req.httpBody = body
+        }
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        if req.value(forHTTPHeaderField: "User-Agent") == nil {
+            req.setValue("okhttp/4.12.0", forHTTPHeaderField: "User-Agent")
+        }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        guard (200...399).contains(code) else { throw MtqError.message("服务器返回 \(code)") }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    private static func config() async throws -> Cfg {
+        if let c = cfg { return c }
+        let txt = try await send(cryptoURL + "?action=config&key=" + keyId, body: nil)
+        guard let root = try? JSONSerialization.jsonObject(with: Data(txt.utf8)) as? [String: Any],
+              let d = root["data"] as? [String: Any] else {
+            throw MtqError.message("太奇配置为空")
+        }
+        var c = Cfg()
+        c.host = d["host"] as? String ?? ""
+        c.version = d["version"] as? String ?? ""
+        c.versionNumber = d["version_number"] as? String ?? ""
+        c.pkId = d["pk_id"] as? String ?? ""
+        c.buildTime = d["build_time"] as? String ?? ""
+        c.platform = d["platform"] as? String ?? "android"
+        c.platformVersion = d["platform_version"] as? String ?? ""
+        c.userAgent = d["user_agent"] as? String ?? "okhttp/4.12.0"
+        c.signMd5 = d["sign_md5"] as? String ?? ""
+        c.apkLength = d["apk_length"] as? String ?? ""
+        guard !c.host.isEmpty else { throw MtqError.message("太奇配置缺少 host") }
+        cfg = c
+        return c
+    }
+
+    private static func crypt(_ action: String, _ raw: String) async throws -> String {
+        let payload: [String: Any] = ["key": keyId, "raw": raw]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let txt = try await send(cryptoURL + "?action=" + action, body: body,
+                                 headers: ["Content-Type": "application/json"])
+        if let o = try? JSONSerialization.jsonObject(with: Data(txt.utf8)) as? [String: Any] {
+            if let b = o["body"] as? String, !b.isEmpty { return b }
+            if let t = o["text"] as? String, !t.isEmpty { return t }
+        }
+        return txt
+    }
+
+    private static func call(_ method: String, _ data: [String: Any]) async throws -> [String: Any] {
+        let c = try await config()
+        let plain: [String: Any] = [
+            "method": method,
+            "data": data,
+            "csrf": Int(Date().timeIntervalSince1970 * 1000)
+        ]
+        let json = try JSONSerialization.data(withJSONObject: plain)
+        let plainText = String(data: json, encoding: .utf8) ?? "{}"
+        let cipher = try await crypt("encrypt", plainText)
+        let headers: [String: String] = [
+            "User-Agent": c.userAgent.isEmpty ? "okhttp/4.12.0" : c.userAgent,
+            "version": c.version,
+            "version-number": c.versionNumber,
+            "pk-id": c.pkId,
+            "build-time": c.buildTime,
+            "platform": c.platform,
+            "platform-version": c.platformVersion,
+            "Content-Type": "text/plain; charset=utf-8"
+        ]
+        let resp = try await send(c.host + "/v7/logs", body: Data(cipher.utf8), headers: headers)
+        let text = try await crypt("decrypt", resp)
+        guard let o = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
+            throw MtqError.message("太奇返回解析失败")
+        }
+        return o
+    }
+
+    // MARK: - 数据转换
+
+    private static func decodeVod(_ dict: [String: Any]) -> Vod? {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
+        return try? JSONDecoder().decode(Vod.self, from: data)
+    }
+
+    private static func vodDict(_ o: [String: Any]) -> [String: Any] {
+        var d: [String: Any] = [:]
+        if let n = o["vod_id"] as? Int {
+            d["vod_id"] = String(n)
+        } else if let n = o["vod_id"] as? Double {
+            d["vod_id"] = String(Int(n))
+        } else if let s = o["vod_id"] as? String {
+            d["vod_id"] = s
+        } else {
+            d["vod_id"] = "0"
+        }
+        d["vod_name"] = o["vod_name"] as? String ?? "未命名"
+        for k in ["vod_pic", "vod_remarks", "vod_year", "vod_area", "vod_actor", "vod_director"] {
+            if let v = o[k] as? String, !v.isEmpty { d[k] = v }
+        }
+        let blurb = (o["vod_blurb"] as? String) ?? ""
+        let content = (o["vod_content"] as? String) ?? ""
+        if !blurb.isEmpty { d["vod_content"] = blurb } else if !content.isEmpty { d["vod_content"] = content }
+        return d
+    }
+
+    private static func splitEps(_ raw: String) -> [(String, String)] {
+        raw.components(separatedBy: "#").compactMap { seg in
+            let s = seg.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !s.isEmpty else { return nil }
+            if let r = s.range(of: "$") {
+                let title = String(s[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+                let url = String(s[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+                guard !url.isEmpty else { return nil }
+                return (title.isEmpty ? "正片" : title, url)
+            }
+            return ("正片", s)
+        }
+    }
+
+    // MARK: - 接口
+
+    static func home() async throws -> [Category] {
+        [
+            Category(rawId: "1", rawName: "电影"),
+            Category(rawId: "2", rawName: "电视剧"),
+            Category(rawId: "3", rawName: "动漫"),
+            Category(rawId: "4", rawName: "综艺")
+        ]
+    }
+
+    static func page(tid: String, page p: Int) async throws -> ([Vod], Int) {
+        let r = try await call("video_list", [
+            "token": "", "pg": p, "tid": Int(tid) ?? 1,
+            "class": "", "area": "", "lang": "", "year": "", "order": "最新"
+        ])
+        let arr = r["data"] as? [[String: Any]] ?? []
+        let vods = arr.compactMap { decodeVod(vodDict($0)) }.filter { $0.id != "0" }
+        let pageCount = (r["pagecount"] as? Int) ?? (r["pagecount"] as? String).flatMap { Int($0) } ?? 1
+        return (vods, max(pageCount, 1))
+    }
+
+    static func search(_ keyword: String) async throws -> [Vod] {
+        let r = try await call("search", ["token": "", "pg": 1, "text": keyword])
+        let arr = r["data"] as? [[String: Any]] ?? []
+        return arr.compactMap { decodeVod(vodDict($0)) }.filter { $0.id != "0" }
+    }
+
+    static func detail(id: String) async throws -> Vod {
+        let c = try await config()
+        let apkPath = "/data/app/~~mLGfF_Nezy4R4TqUevJVlg==/" + c.pkId + "-NlNuzFF6p4657CBJv-ue4Q==/base.apk"
+        let r = try await call("video_detail", [
+            "token": "", "id": Int(id) ?? 0, "sign_md5": c.signMd5,
+            "apk_path": apkPath, "apk_length": c.apkLength
+        ])
+        let info = (r["data"] as? [String: Any])?["vod_info"] as? [String: Any] ?? [:]
+
+        // 每条线路是「第N集$地址#第N集$地址」，拼成 vod_play_from / vod_play_url 交给现成的解析器
+        let players = info["vod_url_with_player"] as? [[String: Any]] ?? []
+        var flags: [String] = []
+        var groups: [String] = []
+        parseByFlag.removeAll()
+        for p in players {
+            let code = p["code"] as? String ?? ""
+            let name = (p["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            let flag = name.isEmpty ? code : name
+            guard !flag.isEmpty else { continue }
+            let parse = p["parse_api"] as? String ?? ""
+            let eps = splitEps(p["url"] as? String ?? "")
+            guard !eps.isEmpty else { continue }
+            if !parse.isEmpty { parseByFlag[flag] = parse }
+            flags.append(flag)
+            groups.append(eps.map { "\($0.0)$\($0.1)" }.joined(separator: "#"))
+        }
+
+        var d = vodDict(info)
+        d["vod_id"] = id
+        d["vod_play_from"] = flags.joined(separator: "$$$")
+        d["vod_play_url"] = groups.joined(separator: "$$$")
+        if let v = decodeVod(d) { return v }
+        return decodeVod(["vod_id": id, "vod_name": info["vod_name"] as? String ?? "未命名"])
+            ?? decodeVod(["vod_id": id, "vod_name": "未命名"])!
+    }
+
+    /// 把某集的原始地址换出真正能播的 m3u8
+    static func play(raw: String, flag: String) async throws -> String {
+        let u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = u.lowercased()
+        if lower.hasPrefix("http") && (lower.contains(".m3u8") || lower.contains(".mp4")) { return u }
+        guard let parse = parseByFlag[flag], parse.contains("?url=") else {
+            throw MtqError.message("这一集没有可用线路")
+        }
+        let txt = try await send(parse + u, body: nil)
+        if let o = try? JSONSerialization.jsonObject(with: Data(txt.utf8)) as? [String: Any] {
+            if let out = o["url"] as? String, !out.isEmpty { return out }
+            if let out = (o["data"] as? [String: Any])?["url"] as? String, !out.isEmpty { return out }
+        }
+        if txt.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("http") { return txt }
+        throw MtqError.message("解析失败")
+    }
+}

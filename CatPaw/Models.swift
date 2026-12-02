@@ -76,6 +76,9 @@ struct Site: Decodable, Identifiable, Hashable {
     /// 内置的「文采|秒播」源，走 App 本地签名，不经过任何服务端
     var isWencai: Bool { api.hasPrefix("wencai://") }
 
+    /// 内置「太奇|秒播」（AppV7 协议）
+    var isMtq: Bool { api.hasPrefix("mtq://") }
+
     init(key: String, name: String, api: String, type: String = "1") {
         self.key = key
         self.name = name

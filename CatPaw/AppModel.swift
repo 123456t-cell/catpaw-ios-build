@@ -23,6 +23,8 @@ final class AppModel: ObservableObject {
     private static let lzAPI = "https://lzizy.net/api.php/provide/vod/"
     static let wencaiKey = "wencai_秒播"
     static let wencaiAPI = "wencai://builtin"
+    static let mtqKey = "mtq_太奇"
+    static let mtqAPI = "mtq://builtin"
 
     init() {
         loadLocalSites()
@@ -42,8 +44,18 @@ final class AppModel: ObservableObject {
         }
         if localSites.count != dropped { saveLocalSites() }
         installWencai()
+        installMtq()
         rebuildSites()
         if let site = localSites.first { selectedSite = site }
+    }
+
+    /// 内置「太奇秒播」，AppV7 私有协议，带独立 4K 线路
+    private func installMtq() {
+        let site = Site(key: AppModel.mtqKey, name: "太奇秒播", api: AppModel.mtqAPI, type: "3")
+        localSites.removeAll { $0.api == AppModel.mtqAPI }
+        let idx = localSites.firstIndex { $0.isWencai } ?? 0
+        localSites.insert(site, at: min(idx + 1, localSites.count))
+        saveLocalSites()
     }
 
     /// 内置「文采秒播」，作为默认源放在第一位，纯 App 内请求，不需要电脑
@@ -178,6 +190,8 @@ final class AppModel: ObservableObject {
             let cats: [Category]
             if site.isWencai {
                 cats = try await WencaiClient.home()
+            } else if site.isMtq {
+                cats = try await MtqClient.home()
             } else {
                 cats = try await CMSClient.home(site.api)
             }
@@ -233,6 +247,7 @@ final class AppModel: ObservableObject {
 
     private func list(site: Site, tid: String, page p: Int) async throws -> (vods: [Vod], pageCount: Int) {
         if site.isWencai { return try await WencaiClient.page(tid: tid, page: p) }
+        if site.isMtq { return try await MtqClient.page(tid: tid, page: p) }
         return try await CMSClient.page(site.api, tid: tid, page: p)
     }
 
@@ -240,12 +255,14 @@ final class AppModel: ObservableObject {
 
     func detail(vod: Vod, site: Site) async throws -> Vod {
         if site.isWencai { return try await WencaiClient.detail(id: vod.id) }
+        if site.isMtq { return try await MtqClient.detail(id: vod.id) }
         if let full = try await CMSClient.detail(site.api, id: vod.id) { return full }
         return vod
     }
 
     func search(_ keyword: String, site: Site) async throws -> [Vod] {
         if site.isWencai { return try await WencaiClient.search(keyword) }
+        if site.isMtq { return try await MtqClient.search(keyword) }
         return try await CMSClient.search(site.api, wd: keyword)
     }
 
@@ -253,6 +270,7 @@ final class AppModel: ObservableObject {
     /// 文采源的播放串是「nid|||vodId」，要在这里换出带 auth_key 的实时直链
     func playUrl(site: Site, flag: String, id: String) async throws -> String {
         if site.isWencai { return try await WencaiClient.play(raw: id, quality: flag) }
+        if site.isMtq { return try await MtqClient.play(raw: id, flag: flag) }
         return id
     }
 
@@ -301,8 +319,11 @@ struct Episode: Identifiable, Hashable {
             }
             if !eps.isEmpty { out.append((flag, eps)) }
         }
-        // 直接可播的线路排前面，解析页（share/html）靠后
+        // 直接可播的线路排前面，解析页（share/html）靠后；4K 线路永远排最前
         out.sort { a, b in
+            let a4 = a.flag.uppercased().contains("4K")
+            let b4 = b.flag.uppercased().contains("4K")
+            if a4 != b4 { return a4 }
             let sa = a.episodes.filter { $0.playable }.count
             let sb = b.episodes.filter { $0.playable }.count
             if sa != sb { return sa > sb }
