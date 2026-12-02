@@ -312,6 +312,58 @@ struct DetailView: View {
         .buttonStyle(.plain)
     }
 
+    /// 仿系统 Slider 外观，但整条轨道都能点：点哪跳哪，松手即定位并起播
+    private func seekSlider(height: CGFloat) -> some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let ratio = duration > 0 ? CGFloat(min(max(current / duration, 0), 1)) : 0
+            let knob = height * 0.66
+            let bar = max(height * 0.16, 3)
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.24))
+                    .frame(height: bar)
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: max(w * ratio, 0), height: bar)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: knob, height: knob)
+                    .shadow(color: .black.opacity(0.28), radius: 2.5, x: 0, y: 1)
+                    .offset(x: min(max(w * ratio - knob / 2, 0), w - knob))
+            }
+            .frame(width: w, height: height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        guard duration > 0 else { return }
+                        seeking = true
+                        let p = min(max(v.location.x / w, 0), 1)
+                        current = Double(p) * duration
+                    }
+                    .onEnded { v in
+                        guard duration > 0 else { seeking = false; return }
+                        let p = min(max(v.location.x / w, 0), 1)
+                        let target = Double(p) * duration
+                        player?.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                                     toleranceBefore: .zero,
+                                     toleranceAfter: .zero)
+                        current = target
+                        seeking = false
+                        lastSave = target
+                        if !playing, let p = player {
+                            p.play()
+                            playing = true
+                            scheduleChrome()
+                        }
+                    }
+            )
+        }
+        .frame(height: height)
+    }
+
     private func bottomBar(full: Bool) -> some View {
         VStack(spacing: full ? 12 : 7) {
             HStack(spacing: 8) {
@@ -321,18 +373,7 @@ struct DetailView: View {
                     .monospacedDigit()
                     .frame(width: full ? 44 : 34, alignment: .leading)
 
-                Slider(
-                    value: Binding(get: { current }, set: { current = $0 }),
-                    in: 0...max(duration, 1),
-                    onEditingChanged: { editing in
-                        seeking = editing
-                        if !editing, let p = player {
-                            p.seek(to: CMTime(seconds: current, preferredTimescale: 600))
-                            lastSave = current
-                        }
-                    }
-                )
-                .tint(.white)
+                seekSlider(height: full ? 30 : 24)
 
                 Text("-" + fmt(max(duration - current, 0)))
                     .font(.system(size: full ? 12 : 10, weight: .medium))
