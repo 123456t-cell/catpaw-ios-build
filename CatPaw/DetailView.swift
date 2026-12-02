@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import CoreImage
+import UniformTypeIdentifiers
 
 struct DetailView: View {
     let vod: Vod
@@ -24,6 +25,7 @@ struct DetailView: View {
     @State private var currentEp: Episode?
     @State private var starting = false
     @State private var tip: String?
+    @State private var tipTitle = "播放失败"
 
     @State private var danmakus: [Danmaku] = []
     @State private var dmOn = true
@@ -62,6 +64,18 @@ struct DetailView: View {
     @State private var lastTapAt: Date = .distantPast
 
     @State private var lastSave: Double = 0
+
+    // 外挂字幕
+    @State private var cues: [SubCue] = []
+    @State private var showSub = false
+    @State private var subNow: Double = 0
+    @AppStorage("sub.on") private var subOn = true
+    @AppStorage("sub.size") private var subSize: Double = 18
+    @AppStorage("sub.color") private var subColor: Int = 0
+    @AppStorage("sub.bg") private var subBg = true
+    @AppStorage("sub.pos") private var subPos: Double = 0.09
+    @AppStorage("sub.offset") private var subOffset: Double = 0
+    private let subTimer = Timer.publish(every: 0.12, on: .main, in: .common).autoconnect()
 
     @AppStorage("dm.size") private var dmSize: Double = 16
     @AppStorage("dm.alpha") private var dmAlpha: Double = 0.92
@@ -103,6 +117,11 @@ struct DetailView: View {
         // 全屏时把底部 tab 栏也藏掉
         .toolbar(fullscreen ? .hidden : .visible, for: .tabBar)
         .onReceive(ticker) { _ in sync() }
+        .onReceive(subTimer) { _ in
+            guard !cues.isEmpty, let p = player else { return }
+            let t = p.currentTime().seconds
+            if t.isFinite, t >= 0 { subNow = t - subOffset }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             // 后台期间 requestGeometryUpdate 会被系统回收，回前台必须重发
             setOrientation(landscape: fullscreen)
@@ -157,10 +176,17 @@ struct DetailView: View {
                         refreshRate: UIScreen.main.maximumFramesPerSecond)
                 .presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $showSub) {
+            SubtitleSettingsView(cueCount: cues.count,
+                                 onText: { txt in applySub(txt) },
+                                 onURL: { raw in loadSubURL(raw) },
+                                 onClear: { cues = []; SubtitleCache.clear(vodId: vod.id) })
+                .presentationDetents([.medium, .large])
+        }
         .onChange(of: hd) { _ in applyQuality() }
         .onChange(of: sharp) { _ in applyQuality() }
         .onChange(of: fps60) { _ in applyQuality() }
-        .alert("播放失败", isPresented: .init(get: { tip != nil }, set: { if !$0 { tip = nil } })) {
+        .alert(tipTitle, isPresented: .init(get: { tip != nil }, set: { if !$0 { tip = nil } })) {
             Button("好", role: .cancel) { tip = nil }
         } message: {
             Text(tip ?? "")
@@ -180,6 +206,13 @@ struct DetailView: View {
                                  fontSize: CGFloat(dmSize), alpha: CGFloat(dmAlpha),
                                  speed: dmSpeed, area: CGFloat(dmArea),
                                  laneGap: CGFloat(dmGap), density: Int(dmDensity))
+                        .allowsHitTesting(false)
+                }
+                if subOn, !cues.isEmpty {
+                    SubtitleLayer(cues: cues, time: subNow,
+                                  size: max(subSize * 0.72, 11),
+                                  colorIndex: subColor, bgOn: subBg,
+                                  bottom: subPos * 0.7)
                         .allowsHitTesting(false)
                 }
             } else if player == nil {
@@ -497,6 +530,14 @@ struct DetailView: View {
 
             if showCtrl { bottomScrim }
 
+            if subOn, !cues.isEmpty {
+                SubtitleLayer(cues: cues, time: subNow,
+                              size: subSize,
+                              colorIndex: subColor, bgOn: subBg,
+                              bottom: subPos + 0.12)
+                    .allowsHitTesting(false)
+            }
+
             Color.clear
                 .contentShape(Rectangle())
                 .gesture(
@@ -569,6 +610,7 @@ struct DetailView: View {
                         }
                         controlButton(dmOn ? "text.bubble.fill" : "text.bubble") { dmOn.toggle() }
                         controlButton("slider.horizontal.3") { showDmSettings = true }
+                        controlButton(subOn ? "captions.bubble.fill" : "captions.bubble") { showSub = true }
                         controlButton("magnifyingglass") { showPicker = true }
                         controlButton("wand.and.stars") { showQuality = true }
                     }
@@ -904,6 +946,10 @@ struct DetailView: View {
             errorText = error.localizedDescription
         }
         loading = false
+        if let raw = SubtitleCache.load(vodId: vod.id) {
+            let parsed = SubtitleParser.parse(raw)
+            if !parsed.isEmpty { cues = parsed }
+        }
         // 从观看记录进来时接着上次那一集、上次的进度播
         let last = WatchStore.all().first { $0.vodId == vod.id && $0.siteAPI == (site.api) }
         let resumeEp = last.flatMap { h in
@@ -1125,6 +1171,47 @@ struct DetailView: View {
         }
     }
 
+    // MARK: - 外挂字幕载入
+
+    private func applySub(_ raw: String) {
+        let parsed = SubtitleParser.parse(raw)
+        guard !parsed.isEmpty else {
+            tipTitle = "字幕"
+            tip = "没解析出字幕内容，请确认文件是 srt / vtt / ass"
+            return
+        }
+        cues = parsed
+        SubtitleCache.save(raw, vodId: vod.id)
+        subOn = true
+        subNow = (player?.currentTime().seconds ?? 0) - subOffset
+        tipTitle = "字幕"
+        tip = "已载入 \(parsed.count) 条字幕"
+    }
+
+    private func loadSubURL(_ raw: String) {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let u = URL(string: t), u.scheme?.hasPrefix("http") == true else {
+            tipTitle = "字幕"
+            tip = "链接格式不对"
+            return
+        }
+        Task {
+            do {
+                var req = URLRequest(url: u)
+                req.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36",
+                             forHTTPHeaderField: "User-Agent")
+                let (data, _) = try await URLSession.shared.data(for: req)
+                let txt = String(data: data, encoding: .utf8)
+                    ?? String(data: data, encoding: .utf16)
+                    ?? String(decoding: data, as: UTF8.self)
+                applySub(txt)
+            } catch {
+                tipTitle = "字幕"
+                tip = "下载失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
     private func fmt(_ s: Double) -> String {
         guard s.isFinite, s > 0 else { return "0:00" }
         let t = Int(s)
@@ -1153,5 +1240,397 @@ enum AudioSession {
         let s = AVAudioSession.sharedInstance()
         try? s.setCategory(.playback, mode: .moviePlayback, options: [])
         try? s.setActive(true)
+    }
+}
+
+// MARK: - 外挂字幕（解析 + 渲染 + 设置面板）
+
+struct SubCue: Hashable {
+    let start: Double
+    let end: Double
+    let text: String
+}
+
+enum SubtitleParser {
+    static func parse(_ raw: String) -> [SubCue] {
+        let t = raw.replacingOccurrences(of: "\r\n", with: "\n")
+                   .replacingOccurrences(of: "\r", with: "\n")
+        if t.contains("[Events]") || t.contains("Dialogue:") {
+            return parseASS(t)
+        }
+        return parseSRT(t)
+    }
+
+    private static func sec(_ raw: String) -> Double? {
+        let v = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                   .replacingOccurrences(of: ",", with: ".")
+        guard !v.isEmpty else { return nil }
+        var mult = 1.0
+        var total = 0.0
+        for part in v.components(separatedBy: ":").reversed() {
+            guard let d = Double(part) else { return nil }
+            total += d * mult
+            mult *= 60
+        }
+        return total
+    }
+
+    private static func clean(_ s: String) -> String {
+        var t = s
+        t = t.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: "\\{[^}]*\\}", with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: "\\N", with: "\n")
+        t = t.replacingOccurrences(of: "\\n", with: "\n")
+        t = t.replacingOccurrences(of: "&nbsp;", with: " ")
+        t = t.replacingOccurrences(of: "&amp;", with: "&")
+        t = t.replacingOccurrences(of: "&lt;", with: "<")
+        t = t.replacingOccurrences(of: "&gt;", with: ">")
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func splitBlocks(_ s: String) -> [String] {
+        let ns = s as NSString
+        guard let re = try? NSRegularExpression(pattern: "\n[ \t]*\n") else { return [s] }
+        var out: [String] = []
+        var last = 0
+        re.enumerateMatches(in: s, range: NSRange(location: 0, length: ns.length)) { m, _, _ in
+            guard let r = m?.range else { return }
+            out.append(ns.substring(with: NSRange(location: last, length: max(r.location - last, 0))))
+            last = r.location + r.length
+        }
+        if last < ns.length {
+            out.append(ns.substring(from: last))
+        }
+        return out
+    }
+
+    private static func parseSRT(_ s: String) -> [SubCue] {
+        var out: [SubCue] = []
+        for b in splitBlocks(s) {
+            let ls = b.components(separatedBy: "\n")
+            guard let i = ls.firstIndex(where: { $0.contains("-->") }) else { continue }
+            let seg = ls[i].components(separatedBy: "-->")
+            guard seg.count >= 2, let a = sec(seg[0]), let e = sec(seg[1]) else { continue }
+            let txt = clean(ls[(i + 1)...].joined(separator: "\n"))
+            if txt.isEmpty { continue }
+            out.append(SubCue(start: a, end: max(e, a + 0.4), text: txt))
+        }
+        return out.sorted { $0.start < $1.start }
+    }
+
+    private static func parseASS(_ s: String) -> [SubCue] {
+        var out: [SubCue] = []
+        var fields: [String] = []
+        for line in s.components(separatedBy: "\n") {
+            let tr = line.trimmingCharacters(in: .whitespaces)
+            let low = tr.lowercased()
+            if low.hasPrefix("format:") {
+                fields = tr.dropFirst(7).components(separatedBy: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+                continue
+            }
+            guard low.hasPrefix("dialogue:"), fields.count >= 4 else { continue }
+            let body = String(tr.dropFirst(9))
+            var parts = body.components(separatedBy: ",")
+            if parts.count > fields.count {
+                let head = Array(parts.prefix(fields.count - 1))
+                let tail = parts[(fields.count - 1)...].joined(separator: ",")
+                parts = head + [tail]
+            }
+            guard parts.count >= fields.count,
+                  let si = fields.firstIndex(of: "start"),
+                  let ei = fields.firstIndex(of: "end"),
+                  let ti = fields.firstIndex(of: "text"),
+                  si < parts.count, ei < parts.count, ti < parts.count,
+                  let a = sec(parts[si]), let e = sec(parts[ei]) else { continue }
+            let txt = clean(parts[ti])
+            if txt.isEmpty { continue }
+            out.append(SubCue(start: a, end: max(e, a + 0.4), text: txt))
+        }
+        return out.sorted { $0.start < $1.start }
+    }
+}
+
+enum SubtitleCache {
+    private static var dir: URL {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("subs", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: base.path) {
+            try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        }
+        return base
+    }
+
+    static func fileURL(_ vodId: String) -> URL {
+        let safe = vodId.replacingOccurrences(of: "/", with: "_")
+        return dir.appendingPathComponent("sub-" + safe + ".txt")
+    }
+
+    static func save(_ raw: String, vodId: String) {
+        try? raw.write(to: fileURL(vodId), atomically: true, encoding: .utf8)
+    }
+
+    static func load(vodId: String) -> String? {
+        try? String(contentsOf: fileURL(vodId), encoding: .utf8)
+    }
+
+    static func clear(vodId: String) {
+        try? FileManager.default.removeItem(at: fileURL(vodId))
+    }
+}
+
+enum SubTextColor: Int, CaseIterable {
+    case white, yellow, mint, pink, orange
+
+    var color: Color {
+        switch self {
+        case .white:  return Color.white
+        case .yellow: return Color(red: 1.00, green: 0.90, blue: 0.32)
+        case .mint:   return Color(red: 0.48, green: 0.95, blue: 0.80)
+        case .pink:   return Color(red: 1.00, green: 0.64, blue: 0.78)
+        case .orange: return Color(red: 1.00, green: 0.68, blue: 0.34)
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .white:  return "白"
+        case .yellow: return "黄"
+        case .mint:   return "青"
+        case .pink:   return "粉"
+        case .orange: return "橙"
+        }
+    }
+}
+
+struct SubtitleLayer: View {
+    let cues: [SubCue]
+    let time: Double
+    let size: Double
+    let colorIndex: Int
+    let bgOn: Bool
+    let bottom: Double
+
+    private var textColor: Color {
+        (SubTextColor(rawValue: colorIndex) ?? .white).color
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                if let c = active {
+                    Text(c.text)
+                        .font(.system(size: max(size, 9), weight: .semibold))
+                        .foregroundColor(textColor)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(2)
+                        .shadow(color: .black.opacity(0.95), radius: 1.6, x: 0, y: 0.6)
+                        .shadow(color: .black.opacity(0.80), radius: 3.0, x: 0, y: 0)
+                        .padding(.horizontal, bgOn ? 8 : 2)
+                        .padding(.vertical, bgOn ? 4 : 0)
+                        .background {
+                            if bgOn {
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(Color.black.opacity(0.62))
+                            }
+                        }
+                        .frame(maxWidth: geo.size.width * 0.92)
+                }
+                Color.clear.frame(height: max(geo.size.height * bottom, 6))
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+
+    private var active: SubCue? {
+        guard !cues.isEmpty else { return nil }
+        var lo = 0
+        var hi = cues.count - 1
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            let c = cues[mid]
+            if time < c.start {
+                hi = mid - 1
+            } else if time > c.end {
+                lo = mid + 1
+            } else {
+                return c
+            }
+        }
+        return nil
+    }
+}
+
+struct SubtitleSettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("sub.on") private var on = true
+    @AppStorage("sub.size") private var size: Double = 18
+    @AppStorage("sub.color") private var colorIndex: Int = 0
+    @AppStorage("sub.bg") private var bg: Bool = true
+    @AppStorage("sub.pos") private var pos: Double = 0.09
+    @AppStorage("sub.offset") private var offset: Double = 0
+
+    let cueCount: Int
+    var onText: (String) -> Void
+    var onURL: (String) -> Void
+    var onClear: () -> Void
+
+    @State private var importing = false
+    @State private var link = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("字幕")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(.white)
+                    Spacer()
+                    Button("完成") { dismiss() }
+                        .font(.system(size: 14, weight: .medium))
+                }
+
+                Toggle("显示字幕", isOn: $on)
+                    .tint(.blue)
+
+                row("字号", String(format: "%.0f", size)) {
+                    Slider(value: $size, in: 12...32, step: 1).tint(.blue)
+                }
+
+                colorRow
+
+                Toggle("字幕底色", isOn: $bg)
+                    .tint(.blue)
+
+                row("离底距离", String(format: "%.0f%%", pos * 100)) {
+                    Slider(value: $pos, in: 0.02...0.30, step: 0.01).tint(.blue)
+                }
+
+                row("时间校正", String(format: "%+.1f 秒", offset)) {
+                    Slider(value: $offset, in: -5...5, step: 0.1).tint(.blue)
+                }
+
+                Divider().overlay(Color.white.opacity(0.12))
+
+                loadSection
+            }
+            .padding(20)
+        }
+        .background(Color.black.ignoresSafeArea())
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .data]) { result in
+            handleImport(result)
+        }
+    }
+
+    private var colorRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("字幕颜色")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(.white.opacity(0.8))
+            HStack(spacing: 12) {
+                ForEach(SubTextColor.allCases, id: \.rawValue) { c in
+                    Button {
+                        colorIndex = c.rawValue
+                    } label: {
+                        Circle()
+                            .fill(c.color)
+                            .frame(width: 26, height: 26)
+                            .overlay {
+                                if colorIndex == c.rawValue {
+                                    Circle().stroke(Color.white, lineWidth: 2)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var loadSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(cueCount > 0
+                 ? "已载入 \(cueCount) 条字幕"
+                 : "本片没有内嵌字幕，可以自己导入 srt / vtt / ass")
+                .font(.system(size: 12))
+                .foregroundColor(.white.opacity(0.6))
+
+            Button {
+                importing = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.badge.plus")
+                    Text("从「文件」选择字幕")
+                }
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.white.opacity(0.12)))
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 8) {
+                TextField("或粘贴字幕文件链接", text: $link)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.1)))
+                Button("载入") {
+                    let t = link
+                    link = ""
+                    onURL(t)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.18)))
+                .buttonStyle(.plain)
+            }
+
+            if cueCount > 0 {
+                Button {
+                    onClear()
+                } label: {
+                    Text("清除本片字幕")
+                        .font(.system(size: 12))
+                        .foregroundColor(.red.opacity(0.85))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func row<C: View>(_ title: String, _ value: String,
+                              @ViewBuilder content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(.white.opacity(0.8))
+                Spacer()
+                Text(value)
+                    .font(.system(size: 12))
+                    .foregroundColor(.white.opacity(0.55))
+                    .monospacedDigit()
+            }
+            content()
+        }
+    }
+
+    private func handleImport(_ result: Result<URL, Error>) {
+        guard case .success(let url) = result else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else { return }
+        let txt = String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .utf16)
+            ?? String(decoding: data, as: UTF8.self)
+        if !txt.isEmpty { onText(txt) }
     }
 }
