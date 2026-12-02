@@ -24,6 +24,8 @@ struct DetailView: View {
     @State private var seeking = false
     @State private var currentEp: Episode?
     @State private var starting = false
+    @State private var diagDone = false
+    @State private var deadLine: Int? = nil
     @State private var tip: String?
     @State private var toast: String?
     @State private var tipTitle = "播放失败"
@@ -226,12 +228,45 @@ struct DetailView: View {
         }
     }
 
-    private func showToast(_ text: String) {
+    private func showToast(_ text: String, sec: Double = 3.2) {
         toast = text
         let mine = text
         Task {
-            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(max(sec, 0.5) * 1_000_000_000))
             if toast == mine { toast = nil }
+        }
+    }
+
+    /// 起播 6 秒后自检：这条流到底有没有画面轨、能不能解
+    private func diagVideo() {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard let it = player?.currentItem else { return }
+            let vs = it.tracks(withMediaType: .video)
+            let au = it.tracks(withMediaType: .audio)
+            var s = "视频轨\(vs.count) 音频轨\(au.count)"
+            if let v = vs.first {
+                s += " \(Int(v.naturalSize.width))x\(Int(v.naturalSize.height))"
+                s += v.isDecodable ? " 可解" : " 不可解"
+                s += String(format: " %.1ffps", v.nominalFrameRate)
+            }
+            let ps = it.presentationSize
+            if ps.width > 1 { s += " 输出\(Int(ps.width))x\(Int(ps.height))" }
+            if let e = it.errorLog()?.events.last {
+                s += " err\(e.errorStatusCode)"
+            }
+            // HLS 的 tracks 常常是空的，不能据此判定；以“有没有画面输出尺寸”为准
+            let noPic = ps.width <= 1
+            guard !diagDone else { return }
+            diagDone = true
+            showToast((noPic ? "这条线路没画面｜" : "播放自检｜") + s, sec: 8)
+            if noPic, lines.count > 1, let ep = currentEp {
+                deadLine = lineIndex
+                let next = (lineIndex + 1) % lines.count
+                let keep = current
+                lineIndex = next
+                await start(at: ep, resume: keep)
+            }
         }
     }
 
@@ -1057,6 +1092,8 @@ struct DetailView: View {
         let first = min(max(lineIndex, 0), lines.count - 1)
         var order = [first]
         order.append(contentsOf: lines.indices.filter { $0 != first })
+        // 刚刚证实“只有声音没画面”的线路，这一轮不再回头试
+        if let d = deadLine, lines.count > 1 { order.removeAll { $0 == d } }
         order = Array(order.prefix(3))
         var lastError = "播放失败"
         var firstError = ""
@@ -1112,6 +1149,7 @@ struct DetailView: View {
         danmakus = []
         applyQuality()
         readFPS()
+        diagVideo()
 
         WatchStore.upsert(HistoryEntry(vodId: display.id,
                                        vodName: display.vod_name,
