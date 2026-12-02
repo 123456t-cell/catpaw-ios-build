@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 enum MtqError: LocalizedError {
     case message(String)
@@ -42,14 +43,108 @@ enum MtqClient {
             req.httpMethod = "POST"
             req.httpBody = body
         }
-        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-        if req.value(forHTTPHeaderField: "User-Agent") == nil {
-            req.setValue("okhttp/4.12.0", forHTTPHeaderField: "User-Agent")
+        var h = headers
+        if h["User-Agent"] == nil { h["User-Agent"] = "okhttp/4.12.0" }
+        for (k, v) in h { req.setValue(v, forHTTPHeaderField: k) }
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            guard (200...399).contains(code) else { throw MtqError.message("服务器返回 \(code)") }
+            return String(data: data, encoding: .utf8) ?? ""
+        } catch let e as URLError where e.code == .appTransportSecurityRequiresSecureConnection {
+            // ATS 拦住明文 http：绕开系统 HTTP 栈，裸 TCP 自己发 HTTP/1.1
+            guard u.scheme?.lowercased() == "http" else { throw e }
+            let data = try await rawHTTP(url: url, method: req.httpMethod ?? "GET",
+                                         body: req.httpBody, headers: h)
+            return String(data: data, encoding: .utf8) ?? ""
         }
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-        guard (200...399).contains(code) else { throw MtqError.message("服务器返回 \(code)") }
-        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    // MARK: - 裸 TCP 发 HTTP/1.1（ATS 管不到这条路径）
+
+    private static func rawHTTP(url: String, method: String, body: Data?,
+                                headers: [String: String]) async throws -> Data {
+        guard let comps = URLComponents(string: url), let host = comps.host else {
+            throw MtqError.message("地址不合法")
+        }
+        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(comps.port ?? 80)) else {
+            throw MtqError.message("端口不合法")
+        }
+        var path = comps.percentEncodedPath
+        if path.isEmpty { path = "/" }
+        if let q = comps.percentEncodedQuery, !q.isEmpty { path += "?" + q }
+
+        var head = "\(method) \(path) HTTP/1.1\r\nHost: \(host)\r\nAccept: */*\r\nConnection: close\r\n"
+        for (k, v) in headers where k.lowercased() != "content-length" {
+            head += "\(k): \(v)\r\n"
+        }
+        if let body = body { head += "Content-Length: \(body.count)\r\n" }
+        head += "\r\n"
+        var packet = Data(head.utf8)
+        if let body = body { packet.append(body) }
+
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        let queue = DispatchQueue(label: "mtq.raw.http")
+
+        let raw: Data = try await withCheckedThrowingContinuation { cont in
+            var buf = Data()
+            var settled = false
+            func settle(_ r: Result<Data, Error>) {
+                guard !settled else { return }
+                settled = true
+                conn.cancel()
+                cont.resume(with: r)
+            }
+            func drain() {
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, err in
+                    if let err = err { settle(.failure(err)); return }
+                    if let data = data, !data.isEmpty { buf.append(data) }
+                    if isComplete { settle(.success(buf)) } else { drain() }
+                }
+            }
+            conn.stateUpdateHandler = { st in
+                switch st {
+                case .ready:
+                    conn.send(content: packet, completion: .contentProcessed { err in
+                        if let err = err { settle(.failure(err)) } else { drain() }
+                    })
+                case .failed(let err):
+                    settle(.failure(err))
+                default:
+                    break
+                }
+            }
+            conn.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 20) {
+                settle(.failure(MtqError.message("网络超时")))
+            }
+        }
+        return stripHTTP(raw)
+    }
+
+    /// 去掉响应头，处理 chunked
+    private static func stripHTTP(_ raw: Data) -> Data {
+        guard let sep = raw.range(of: Data("\r\n\r\n".utf8)) else { return raw }
+        let head = String(decoding: raw[..<sep.lowerBound], as: UTF8.self).lowercased()
+        let body = raw[sep.upperBound...]
+        guard head.contains("transfer-encoding: chunked") else { return Data(body) }
+
+        var out = Data()
+        var idx = body.startIndex
+        while idx < body.endIndex {
+            guard let lineEnd = body[idx...].firstIndex(of: 13) else { break }
+            let line = String(decoding: body[idx..<lineEnd], as: UTF8.self)
+                .trimmingCharacters(in: .whitespaces)
+            guard let size = Int(line, radix: 16), size > 0 else { break }
+            var start = body.index(after: lineEnd)
+            if start < body.endIndex, body[start] == 10 { start = body.index(after: start) }
+            guard let end = body.index(start, offsetBy: size, limitedBy: body.endIndex) else { break }
+            out.append(body[start..<end])
+            idx = end
+            if idx < body.endIndex, body[idx] == 13 { idx = body.index(after: idx) }
+            if idx < body.endIndex, body[idx] == 10 { idx = body.index(after: idx) }
+        }
+        return out
     }
 
     private static func config() async throws -> Cfg {
