@@ -53,6 +53,8 @@ struct PlayerView: View {
     @State private var showDmSettings = false
     @State private var showQuality = false
     @State private var fpsText = "读取中"
+    @State private var resolutionText = "—"
+    @State private var pipController: AVPictureInPictureController?
 
     // 画质 / 帧率
     @AppStorage("play.hd") private var hd: Int = 0          // 0 自动 1 高清 2 超清
@@ -72,8 +74,10 @@ struct PlayerView: View {
             Color.black.ignoresSafeArea()
 
             if let player = player {
-                PlayerLayerView(player: player)
-                    .ignoresSafeArea()
+                PlayerLayerView(player: player, onLayerReady: { layer in
+                    attachPiP(layer)
+                })
+                .ignoresSafeArea()
             }
 
             // 弹幕层
@@ -176,6 +180,15 @@ struct PlayerView: View {
             rotate(toLandscape: false)
         }
         .onReceive(ticker) { _ in sync() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            startPiP()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            // 回到前台时如果还是横屏，自动转回竖屏；画中画还在放就别动
+            if landscape, !(pipController?.isPictureInPictureActive ?? false) {
+                rotate(toLandscape: false)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { note in
             let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             message = err?.localizedDescription ?? "播放中断"
@@ -192,6 +205,7 @@ struct PlayerView: View {
         }
         .sheet(isPresented: $showQuality) {
             QualityView(fpsText: fpsText,
+                        resolutionText: resolutionText,
                         refreshRate: UIScreen.main.maximumFramesPerSecond)
                 .presentationDetents([.medium, .large])
         }
@@ -586,6 +600,24 @@ struct PlayerView: View {
         }
     }
 
+    // MARK: - 画中画
+
+    private func attachPiP(_ layer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        if let c = pipController, c.isPictureInPictureActive { return }
+        let c = AVPictureInPictureController(playerLayer: layer)
+        // 允许 App 退到后台时自动接管成画中画
+        c?.canStartPictureInPictureAutomaticallyFromInline = true
+        pipController = c
+    }
+
+    private func startPiP() {
+        guard let c = pipController else { return }
+        guard c.isPictureInPicturePossible, !c.isPictureInPictureActive else { return }
+        guard let p = player, p.rate > 0 else { return }
+        c.startPictureInPicture()
+    }
+
     // MARK: - 画质 / 帧率
 
     private func reapplyQuality() {
@@ -612,13 +644,13 @@ struct PlayerView: View {
             if useSharp,
                let f = CIFilter(name: "CISharpenLuminance",
                                 parameters: [kCIInputImageKey: out,
-                                             kCIInputSharpnessKey: 0.55]),
+                                             kCIInputSharpnessKey: 0.9]),
                let o = f.outputImage {
                 // 顺手把压扁的对比度和饱和度补回来一点
                 if let c = CIFilter(name: "CIColorControls",
                                     parameters: [kCIInputImageKey: o,
-                                                 kCIInputContrastKey: 1.06,
-                                                 kCIInputSaturationKey: 1.05,
+                                                 kCIInputContrastKey: 1.08,
+                                                 kCIInputSaturationKey: 1.12,
                                                  kCIInputBrightnessKey: 0.0]),
                    let o2 = c.outputImage {
                     out = o2.cropped(to: src.extent)
@@ -705,6 +737,11 @@ struct PlayerView: View {
             if t.isFinite { current = t }
         }
         isPlaying = p.timeControlStatus == .playing
+        let size = it.presentationSize
+        if size.width > 1, size.height > 1 {
+            let t = "\(Int(size.width))×\(Int(size.height))"
+            if t != resolutionText { resolutionText = t }
+        }
         saveProgress()
     }
 
@@ -801,16 +838,21 @@ final class DanmakuCanvas: UIView {
 
     private var link: CADisplayLink?
     private var linkProxy: LinkProxy?
-    private var active: [Int: CATextLayer] = [:]
+    /// 一条已经上场、正在飘的弹幕
+    private struct Shot {
+        let layer: CATextLayer
+        let time: Double      // 弹幕时间轴上的出发时刻
+        let width: CGFloat
+        let y: CGFloat
+    }
+
+    private var shots: [Int: Shot] = [:]
     private var pool: [CATextLayer] = []
     private var lastTime: Double = -1
     /// 下一条待投递的弹幕下标；只前进不回退，保证每条只投一次
     private var cursor: Int = 0
     /// 每条轨道下一次可用的时间点
     private var laneFree: [Double] = []
-    /// 每条弹幕的退场时间
-    private var endAt: [Int: Double] = [:]
-    private var frozen: Bool = false
 
     // 弹幕调节：字号 / 透明度 / 速度 / 显示区域
     var fontSize: CGFloat = 16 {
@@ -873,49 +915,15 @@ final class DanmakuCanvas: UIView {
         guard enabled, bounds.width > 1, let p = player else { return }
         let t = p.currentTime().seconds
         guard t.isFinite else { return }
+        // 暂停、缓冲时视频时间不走，位置也就不动
+        guard p.rate > 0.01, p.timeControlStatus == .playing else { return }
 
-        // 暂停时把整个图层的时间冻住，弹幕停在原地，恢复后接着飘
-        let playing = p.rate > 0.01 && p.timeControlStatus == .playing
-        setFrozen(!playing)
-        guard playing else { return }
-
-        // 第一次播、拖动进度条、跳转，都重新铺一屏
         if lastTime < 0 || t < lastTime - 0.4 || t > lastTime + 3.0 {
-            lastTime = t
             rebuild(at: t)
-            deliver(to: t)
-            return
         }
         lastTime = t
         deliver(to: t)
-        collect(t)
-    }
-
-    /// 一条弹幕投递之后位置就交给 Core Animation 自己插值，不再每帧重算，
-    /// 所以不会出现跳轨、闪一下又出现的情况
-    private func spawn(_ d: Danmaku, lane: Int, elapsed: Double,
-                       width wd: CGFloat, screen w: CGFloat, span: Double) {
-        let l = textLayer(for: d)
-        let y = 44 + CGFloat(lane) * (fontSize * laneGap)
-        let total = Double(w + wd)
-        let done = min(max(elapsed / span, 0), 0.98)
-        let fromX = w - CGFloat(total * done)
-        let remain = max(0.05, span * (1 - done))
-
-        l.removeAnimation(forKey: "scroll")
-        l.position = CGPoint(x: fromX, y: y)
-
-        let a = CABasicAnimation(keyPath: "position.x")
-        a.fromValue = fromX
-        a.toValue = -wd
-        a.duration = remain
-        a.timingFunction = CAMediaTimingFunction(name: .linear)
-        a.isRemovedOnCompletion = false
-        a.fillMode = .forwards
-        l.add(a, forKey: "scroll")
-
-        active[d.id] = l
-        endAt[d.id] = d.time + span
+        layout(at: t)
     }
 
     /// 按时间轴顺序投递：游标只往前，一条弹幕只投一次
@@ -933,11 +941,41 @@ final class DanmakuCanvas: UIView {
             guardCount += 1
             if guardCount > 300 { break }
 
-            // 同屏条数满了就丢，跳过的都是已经飘了一半的，不补
-            if active.count >= cap, t - d.time > 0.02 { continue }
+            if t - d.time > span { continue }        // 已经该飘出去了
+            if shots.count >= cap { continue }       // 同屏满了，这条丢掉
             guard let lane = assignLane(d.time, width: myWidth, span: span, screen: w) else { continue }
-            spawn(d, lane: lane, elapsed: max(0, t - d.time), width: myWidth, screen: w, span: span)
+            let l = textLayer(for: d)
+            let y = 44 + CGFloat(lane) * (fontSize * laneGap)
+            shots[d.id] = Shot(layer: l, time: d.time, width: myWidth, y: y)
         }
+    }
+
+    /// 位置 = 视频时间的连续函数。每帧现算，跟播放器严格同步，
+    /// 不依赖 Core Animation 自己插值，所以既不会漂移也不会受暂停影响
+    private func layout(at t: Double) {
+        let w = bounds.width
+        let span = max(speed, 3)
+        var done: [Int] = []
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (cid, shot) in shots {
+            let progress = (t - shot.time) / span
+            if progress >= 1.0 || progress < -0.1 {
+                done.append(cid)
+                continue
+            }
+            let x = w - (w + shot.width) * CGFloat(max(progress, 0))
+            shot.layer.position = CGPoint(x: x, y: shot.y)
+        }
+        CATransaction.commit()
+        for cid in done { retire(cid) }
+    }
+
+    private func retire(_ cid: Int) {
+        guard let shot = shots.removeValue(forKey: cid) else { return }
+        shot.layer.removeAnimation(forKey: "scroll")
+        shot.layer.isHidden = true
+        pool.append(shot.layer)
     }
 
     /// 找一条尾巴已经完全进画面的轨道；都占着就返回 nil（这条丢掉）
@@ -947,8 +985,8 @@ final class DanmakuCanvas: UIView {
         if laneFree.count != n {
             laneFree = [Double](repeating: -1_000_000, count: n)
         }
-        // 渲染时每条弹幕都是 span 秒走完 (屏宽 + 自身宽)，所以它的速度就是
-        // (w + wd)/span；这里必须用同一个速度算「尾巴何时完全进画面」，否则会算早，后一条压上来重叠
+        // 一条弹幕 span 秒走完 (屏宽 + 自身宽)，速度就是 (w + wd)/span；
+        // 用它算「尾巴何时完全进画面」，否则会算早，后一条压上来重叠
         let pps = Double(w + wd) / max(span, 1)
         for i in 0..<n where laneFree[i] <= time {
             laneFree[i] = time + Double(wd) / max(pps, 1) + 0.5
@@ -957,41 +995,12 @@ final class DanmakuCanvas: UIView {
         return nil
     }
 
-    private func collect(_ t: Double) {
-        var stale: [Int] = []
-        for (cid, end) in endAt where end < t { stale.append(cid) }
-        for cid in stale {
-            guard let l = active.removeValue(forKey: cid) else { continue }
-            l.removeAnimation(forKey: "scroll")
-            l.isHidden = true
-            pool.append(l)
-            endAt.removeValue(forKey: cid)
-        }
-    }
-
     private func rebuild(at t: Double) {
         recycleAll()          // 这里会把 lastTime 清成 -1
         let span = max(speed, 3)
         cursor = lowerBound(max(0, t - span - 1))
         laneFree = []
         lastTime = t          // 必须设回来，不然每帧都被当成“刚开始播”重新铺一遍
-    }
-
-    /// 用 CALayer 的 speed/timeOffset 冻结时间轴（苹果官方推荐的暂停动画办法）
-    private func setFrozen(_ f: Bool) {
-        guard f != frozen else { return }
-        frozen = f
-        if f {
-            let paused = layer.convertTime(CACurrentMediaTime(), from: nil)
-            layer.speed = 0
-            layer.timeOffset = paused
-        } else {
-            let paused = layer.timeOffset
-            layer.speed = 1
-            layer.timeOffset = 0
-            layer.beginTime = 0
-            layer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - paused
-        }
     }
 
     private func laneCount() -> Int {
@@ -1028,7 +1037,7 @@ final class DanmakuCanvas: UIView {
     }
 
     private func textLayer(for d: Danmaku) -> CATextLayer {
-        if let l = active[d.id] { return l }
+        if let s = shots[d.id] { return s.layer }
         let l = pool.popLast() ?? makeLayer()
         l.isHidden = false
         l.opacity = Float(textAlpha)
@@ -1044,12 +1053,11 @@ final class DanmakuCanvas: UIView {
             let w = (body as NSString).size(withAttributes: [.font: font]).width
             l.bounds = CGRect(x: 0, y: 0, width: ceil(w) + 6, height: ceil(fontSize * 1.4))
         }
-        active[d.id] = l
         return l
     }
 
     private func applyAlpha() {
-        for (_, l) in active { l.opacity = Float(textAlpha) }
+        for (_, s) in shots { s.layer.opacity = Float(textAlpha) }
     }
 
     private func makeLayer() -> CATextLayer {
@@ -1064,14 +1072,13 @@ final class DanmakuCanvas: UIView {
     }
 
     private func recycleAll() {
-        for (_, l) in active {
-            l.removeAnimation(forKey: "scroll")
-            l.isHidden = true
-            l.name = nil      // 清掉标记，下次一定会按新字号重设
-            pool.append(l)
+        for (_, s) in shots {
+            s.layer.removeAnimation(forKey: "scroll")
+            s.layer.isHidden = true
+            s.layer.name = nil      // 清掉标记，下次一定会按新字号重设
+            pool.append(s.layer)
         }
-        active.removeAll()
-        endAt.removeAll()
+        shots.removeAll()
         laneFree = []
         lastTime = -1
     }
@@ -1478,7 +1485,9 @@ enum VolumeControl {
 
 // MARK: - 播放器图层
 
-struct PlayerLayerView: UIViewRepresentable {    let player: AVPlayer
+struct PlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+    var onLayerReady: ((AVPlayerLayer) -> Void)? = nil
 
     final class Container: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
@@ -1490,6 +1499,10 @@ struct PlayerLayerView: UIViewRepresentable {    let player: AVPlayer
         v.backgroundColor = .black
         v.playerLayer.player = player
         v.playerLayer.videoGravity = .resizeAspect
+        if let onLayerReady = onLayerReady {
+            let layer = v.playerLayer
+            DispatchQueue.main.async { onLayerReady(layer) }
+        }
         return v
     }
 
@@ -1506,6 +1519,7 @@ struct QualityView: View {
     @AppStorage("play.fps60") private var fps60: Bool = false
 
     let fpsText: String
+    let resolutionText: String
     let refreshRate: Int
     @Environment(\.dismiss) private var dismiss
 
@@ -1534,10 +1548,11 @@ struct QualityView: View {
 
                 Section {
                     Toggle("输出 60 帧调度", isOn: $fps60)
+                    LabeledContent("当前播放分辨率", value: resolutionText)
                     LabeledContent("片源帧率", value: fpsText)
                     LabeledContent("屏幕刷新率", value: "\(refreshRate) Hz")
                 } footer: {
-                    Text("不做插帧，只是把输出时间基提到 60，动作衔接细一点。片源本身 24/25 帧的话，真实帧数不会变多——这条不接受也没关系。")
+                    Text("不做插帧，只是把输出时间基提到 60，动作衔接细一点。片源本身 24/25 帧的话，真实帧数不会变多——这条本来就不该期待肉眼变化。")
                 }
             }
             .navigationTitle("画质与帧率")
