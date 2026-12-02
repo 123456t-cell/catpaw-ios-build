@@ -1131,10 +1131,6 @@ struct DetailView: View {
 
     private func makeComposition(_ avItem: AVPlayerItem) -> AVVideoComposition? {
         guard sharp || fps60 else { return nil }
-        // HLS 流挂 AVVideoComposition 会直接黑屏（AVAssetReader 读不了 m3u8），这里直接跳过
-        if let u = (avItem.asset as? AVURLAsset)?.url, u.pathExtension.lowercased() == "m3u8" {
-            return nil
-        }
         let useSharp = sharp
         let base = AVVideoComposition(asset: avItem.asset) { request in
             let original = request.sourceImage
