@@ -237,29 +237,35 @@ struct DetailView: View {
         }
     }
 
-    /// 起播 6 秒后自检：这条流到底有没有画面轨、能不能解
+    /// 起播后盯着画面输出：给足缓冲时间，真出不来才换线路
     private func diagVideo() {
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
-            guard let it = player?.currentItem else { return }
-            let vs = it.asset.tracks(withMediaType: .video)
-            let au = it.asset.tracks(withMediaType: .audio)
-            var s = "视频轨\(vs.count) 音频轨\(au.count)"
-            if let v = vs.first {
-                s += " \(Int(v.naturalSize.width))x\(Int(v.naturalSize.height))"
-                s += String(format: " %.1ffps", v.nominalFrameRate)
+            guard let it0 = player?.currentItem else { return }
+            var waited = 0
+            var hinted = false
+            while waited < 16 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                waited += 2
+                guard let it = player?.currentItem, it === it0 else { return }
+                if it.presentationSize.width > 1 { return }   // 画面已经出来了，不打扰
+                if waited >= 6, !hinted {
+                    hinted = true
+                    showToast("画面还在缓冲，这条 4K 分片比较大，稍等", sec: 5)
+                }
             }
+            guard let it = player?.currentItem, it === it0, !diagDone else { return }
             let ps = it.presentationSize
-            if ps.width > 1 { s += " 输出\(Int(ps.width))x\(Int(ps.height))" }
-            if let e = it.errorLog()?.events.last {
-                s += " err\(e.errorStatusCode)"
+            var vCount = 0
+            if #available(iOS 16.0, *) {
+                vCount = ((try? await it.asset.loadTracks(withMediaType: .video)) ?? []).count
+            } else {
+                vCount = it.asset.tracks(withMediaType: .video).count
             }
-            // HLS 的 tracks 常常是空的，不能据此判定；以“有没有画面输出尺寸”为准
-            let noPic = ps.width <= 1
-            guard !diagDone else { return }
+            var s = "输出\(Int(ps.width))x\(Int(ps.height)) 视频轨\(vCount)"
+            if let e = it.errorLog()?.events.last { s += " err\(e.errorStatusCode)" }
             diagDone = true
-            showToast((noPic ? "这条线路没画面｜" : "播放自检｜") + s, sec: 8)
-            if noPic, lines.count > 1, let ep = currentEp {
+            showToast("这条线路出不来画面（\(s)），已切下一条", sec: 12)
+            if lines.count > 1, let ep = currentEp {
                 deadLine = lineIndex
                 let next = (lineIndex + 1) % lines.count
                 let keep = current
