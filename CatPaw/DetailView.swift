@@ -532,7 +532,7 @@ struct DetailView: View {
             Color.black.ignoresSafeArea()
 
             if let p = player {
-                PlayerLayerView(player: p).ignoresSafeArea()
+                PlayerLayerView(player: p, gravity: .resizeAspectFill).ignoresSafeArea()
             }
 
             if dmOn, !danmakus.isEmpty {

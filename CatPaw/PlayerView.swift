@@ -1492,6 +1492,8 @@ enum VolumeControl {
 
 struct PlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
+    /// 全屏横屏时用 .resizeAspectFill 铺满，避免 16:9 素材在长条屏上留大黑边
+    var gravity: AVLayerVideoGravity = .resizeAspect
     var onLayerReady: ((AVPlayerLayer) -> Void)? = nil
 
     final class Container: UIView {
@@ -1503,7 +1505,7 @@ struct PlayerLayerView: UIViewRepresentable {
         let v = Container()
         v.backgroundColor = .black
         v.playerLayer.player = player
-        v.playerLayer.videoGravity = .resizeAspect
+        v.playerLayer.videoGravity = gravity
         if let onLayerReady = onLayerReady {
             let layer = v.playerLayer
             DispatchQueue.main.async { onLayerReady(layer) }
@@ -1513,6 +1515,7 @@ struct PlayerLayerView: UIViewRepresentable {
 
     func updateUIView(_ uiView: Container, context: Context) {
         uiView.playerLayer.player = player
+        uiView.playerLayer.videoGravity = gravity
     }
 }
 
