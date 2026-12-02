@@ -356,25 +356,28 @@ enum MtqClient {
         let lower = u.lowercased()
         if lower.hasPrefix("http") && (lower.contains(".m3u8") || lower.contains(".mp4")) { return u }
 
-        // 线路名匹配：先规范化精确匹配，再退到包含匹配，最后按密文前缀兜底
-        var parse = inlineParse.flatMap { $0.isEmpty ? nil : $0 }
+        // 4K（zijian 密文）直接用内置解析器，不被缓存/命名差异影响
+        var parse: String?
+        if lower.contains("zijian") { parse = kZiJian }
+        if parse == nil, let ip = inlineParse, !ip.isEmpty { parse = ip }
         if parse == nil { parse = parseByFlag[flagKey(flag)] }
         if parse == nil {
             let k = flagKey(flag)
             parse = parseByFlag.first { $0.key == k || $0.key.contains(k) || k.contains($0.key) }?.value
         }
-        if parse == nil, lower.hasPrefix("zijian_") || lower.contains("zijian") {
-            parse = kZiJian
-        }
-        guard let p = parse, p.contains("?url=") else {
+        guard let p = parse, !p.isEmpty else {
             let keys = parseByFlag.keys.sorted().joined(separator: ",")
             throw MtqError.message("这一集没有可用线路 [flag=\(flag) keys=\(keys) raw=\(String(u.prefix(20)))]")
         }
+        var endpoint = p
+        if !endpoint.contains("url=") && !endpoint.hasSuffix("=") {
+            endpoint += endpoint.contains("?") ? "&url=" : "?url="
+        }
         var detailMsg = ""
         var link: String?
-        var candidates = [p + u]
-        if (p + u).hasPrefix("https://") {
-            candidates.append("http://" + String((p + u).dropFirst(8)))
+        var candidates = [endpoint + u]
+        if (endpoint + u).hasPrefix("https://") {
+            candidates.append("http://" + String((endpoint + u).dropFirst(8)))
         }
         candLoop: for cand in candidates {
             for attempt in 0..<2 {
