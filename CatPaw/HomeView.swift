@@ -19,7 +19,7 @@ struct HomeView: View {
             }
             .background(Color.black.ignoresSafeArea())
             .onAppear { history = WatchStore.all() }
-            .navigationTitle("影库")
+            .navigationTitle("小土豆")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {

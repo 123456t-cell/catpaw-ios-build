@@ -416,12 +416,20 @@ struct DetailView: View {
         }
         .padding(.horizontal, full ? 20 : 12)
         .padding(.bottom, 8)
-        .background(
-            LinearGradient(colors: [.clear, .black.opacity(0.55)],
-                           startPoint: .top, endPoint: .bottom)
-                .padding(.top, -30)
-                .allowsHitTesting(false)
-        )
+        .background(alignment: .bottom) {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black.opacity(0.08), location: 0.20),
+                    .init(color: .black.opacity(0.28), location: 0.48),
+                    .init(color: .black.opacity(0.56), location: 0.74),
+                    .init(color: .black.opacity(0.80), location: 1)
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
+            .frame(height: full ? 172 : 108)
+            .allowsHitTesting(false)
+        }
     }
 
     // MARK: - 全屏层（就地放大，不跳页面）
