@@ -922,7 +922,6 @@ final class DanmakuCanvas: UIView {
     private func deliver(to t: Double) {
         let w = bounds.width
         let span = max(speed, 3)
-        let pxPerSec = Double(w + 300) / span
         let cap = max(density, 10)
         var guardCount = 0
 
@@ -936,19 +935,23 @@ final class DanmakuCanvas: UIView {
 
             // 同屏条数满了就丢，跳过的都是已经飘了一半的，不补
             if active.count >= cap, t - d.time > 0.02 { continue }
-            guard let lane = assignLane(d.time, width: myWidth, pxPerSec: pxPerSec) else { continue }
+            guard let lane = assignLane(d.time, width: myWidth, span: span, screen: w) else { continue }
             spawn(d, lane: lane, elapsed: max(0, t - d.time), width: myWidth, screen: w, span: span)
         }
     }
 
     /// 找一条尾巴已经完全进画面的轨道；都占着就返回 nil（这条丢掉）
-    private func assignLane(_ time: Double, width wd: CGFloat, pxPerSec: Double) -> Int? {
+    private func assignLane(_ time: Double, width wd: CGFloat,
+                            span: Double, screen w: CGFloat) -> Int? {
         let n = laneCount()
         if laneFree.count != n {
             laneFree = [Double](repeating: -1_000_000, count: n)
         }
+        // 渲染时每条弹幕都是 span 秒走完 (屏宽 + 自身宽)，所以它的速度就是
+        // (w + wd)/span；这里必须用同一个速度算「尾巴何时完全进画面」，否则会算早，后一条压上来重叠
+        let pps = Double(w + wd) / max(span, 1)
         for i in 0..<n where laneFree[i] <= time {
-            laneFree[i] = time + Double(wd) / pxPerSec + 0.5
+            laneFree[i] = time + Double(wd) / max(pps, 1) + 0.5
             return i
         }
         return nil
@@ -967,10 +970,11 @@ final class DanmakuCanvas: UIView {
     }
 
     private func rebuild(at t: Double) {
-        recycleAll()
+        recycleAll()          // 这里会把 lastTime 清成 -1
         let span = max(speed, 3)
         cursor = lowerBound(max(0, t - span - 1))
         laneFree = []
+        lastTime = t          // 必须设回来，不然每帧都被当成“刚开始播”重新铺一遍
     }
 
     /// 用 CALayer 的 speed/timeOffset 冻结时间轴（苹果官方推荐的暂停动画办法）
