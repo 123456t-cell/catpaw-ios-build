@@ -302,10 +302,11 @@ struct DetailView: View {
     private func pillBtn(_ text: String, tinted: Bool, small: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(text)
-                .font(.system(size: small ? 12 : 13.5, weight: .medium))
+                .font(.system(size: small ? 12 : 13, weight: .medium))
                 .foregroundColor(.white)
-                .padding(.horizontal, small ? 9 : 13)
-                .padding(.vertical, small ? 4.5 : 7)
+                .lineLimit(1)
+                .frame(width: small ? 40 : 56)
+                .padding(.vertical, small ? 5 : 7)
                 .background(Capsule().fill(tinted ? Color(red: 0.18, green: 0.46, blue: 0.96)
                                                   : Color.white.opacity(0.22)))
         }
@@ -365,13 +366,14 @@ struct DetailView: View {
     }
 
     private func bottomBar(full: Bool) -> some View {
-        VStack(spacing: full ? 12 : 7) {
-            HStack(spacing: 8) {
+        let col = full ? CGFloat(52) : CGFloat(34)
+        return VStack(spacing: full ? 12 : 7) {
+            HStack(spacing: full ? 11 : 7) {
                 Text(fmt(current))
                     .font(.system(size: full ? 12 : 10, weight: .medium))
                     .foregroundColor(.white.opacity(0.85))
                     .monospacedDigit()
-                    .frame(width: full ? 44 : 34, alignment: .leading)
+                    .frame(width: col, alignment: .leading)
 
                 seekSlider(height: full ? 30 : 24)
 
@@ -379,7 +381,7 @@ struct DetailView: View {
                     .font(.system(size: full ? 12 : 10, weight: .medium))
                     .foregroundColor(.white.opacity(0.85))
                     .monospacedDigit()
-                    .frame(width: full ? 48 : 38, alignment: .trailing)
+                    .frame(width: col, alignment: .trailing)
             }
 
             HStack(spacing: full ? 12 : 7) {
@@ -393,6 +395,7 @@ struct DetailView: View {
                         .background(Circle().fill(Color.white))
                 }
                 .buttonStyle(.plain)
+                .frame(width: col)
 
                 if full {
                     roundBtn("backward.end.fill", size: 38) { prevEpisode() }
@@ -408,10 +411,11 @@ struct DetailView: View {
                          size: full ? 38 : 29) {
                     if full { exitFull() } else { enterFull() }
                 }
+                .frame(width: col)
             }
         }
-        .padding(.horizontal, full ? 24 : 10)
-        .padding(.bottom, full ? 4 : 6)
+        .padding(.horizontal, full ? 20 : 12)
+        .padding(.bottom, 8)
         .background(
             LinearGradient(colors: [.clear, .black.opacity(0.55)],
                            startPoint: .top, endPoint: .bottom)
