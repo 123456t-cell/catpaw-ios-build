@@ -591,17 +591,20 @@ struct DetailView: View {
                         withAnimation(.easeInOut(duration: 0.18)) { toggleLock() }
                     } label: {
                         Image(systemName: locked ? "lock.fill" : "lock.open")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundColor(.white.opacity(0.95))
-                            .frame(width: 44, height: 28)
-                            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.18)))
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.32), lineWidth: 0.5))
+                            .frame(width: 54, height: 36)
+                            .background(RoundedRectangle(cornerRadius: 9)
+                                .fill(Color.white.opacity(locked ? 0.30 : 0.18)))
+                            .overlay(RoundedRectangle(cornerRadius: 9)
+                                .stroke(Color.white.opacity(0.38), lineWidth: 0.5))
                     }
                     .buttonStyle(.plain)
-                    .opacity(1)
+                    .contentShape(Rectangle())
                     Spacer()
                 }
-                .padding(.leading, 22)
+                .padding(.leading, 18)
+                .zIndex(20)
             }
 
             VStack {
@@ -674,7 +677,18 @@ struct DetailView: View {
     }
 
     private func touchEnded(_ v: DragGesture.Value) {
-        guard !locked else { resetTouch(); return }
+        if locked {
+            // 锁定状态下按钮万一没接住点击，双击画面任意处也能解锁
+            let now = Date()
+            if !touchMoved, now.timeIntervalSince(lastTapAt) < 0.4 {
+                lastTapAt = .distantPast
+                withAnimation(.easeInOut(duration: 0.18)) { unlock() }
+            } else if !touchMoved {
+                lastTapAt = now
+            }
+            resetTouch()
+            return
+        }
         holdTask?.cancel()
         holdTask = nil
 
