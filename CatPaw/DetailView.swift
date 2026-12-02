@@ -284,6 +284,10 @@ struct DetailView: View {
         HStack(spacing: 8) {
             controlButton(playing ? "pause.fill" : "play.fill") { toggle() }
 
+            if full {
+                controlButton("forward.end.fill") { nextEpisode() }
+            }
+
             Text(fmt(current))
                 .font(.system(size: 10, weight: .medium))
                 .foregroundColor(.white.opacity(0.7))
@@ -308,8 +312,6 @@ struct DetailView: View {
                 .foregroundColor(.white.opacity(0.7))
                 .monospacedDigit()
                 .frame(width: 34, alignment: .trailing)
-
-            controlButton("forward.end.fill") { nextEpisode() }
 
             controlButton(full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
                 if full { exitFull() } else { enterFull() }
@@ -378,6 +380,7 @@ struct DetailView: View {
             VStack {
                 if showCtrl {
                     HStack(spacing: 10) {
+                        controlButton("chevron.left") { exitFull() }
                         if let ep = currentEp {
                             Text("\(display.vod_name) · \(ep.title)")
                                 .font(.system(size: 13, weight: .medium))

@@ -286,6 +286,7 @@ struct SitePickerView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var keyword = ""
+    var onPick: ((Site) -> Void)? = nil
 
     private var filtered: [Site] {
         guard !keyword.isEmpty else { return model.sites }
@@ -298,6 +299,7 @@ struct SitePickerView: View {
                 ForEach(filtered) { site in
                     Button {
                         dismiss()
+                        onPick?(site)
                         Task { await model.select(site: site) }
                     } label: {
                         HStack {

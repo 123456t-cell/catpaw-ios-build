@@ -59,7 +59,7 @@ struct SearchView: View {
                 }
             }
             .sheet(isPresented: $showPicker) {
-                SitePickerView().environmentObject(model)
+                SitePickerView(onPick: { picked in site = picked }).environmentObject(model)
             }
         }
         .tint(.white)
