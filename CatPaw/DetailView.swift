@@ -26,6 +26,7 @@ struct DetailView: View {
     @State private var starting = false
     @State private var tip: String?
     @State private var tipTitle = "播放失败"
+    @State private var loadWatch: Task<Void, Never>?
 
     @State private var danmakus: [Danmaku] = []
     @State private var dmOn = true
@@ -1005,7 +1006,13 @@ struct DetailView: View {
 
     private func install(link: URL, ep: Episode, resume: Double = 0) {
         player?.pause()
-        let item = AVPlayerItem(url: link)
+        // 带上 Referer / 桌面 UA：部分 CDN 只认这套头，AVPlayer 默认头会被拒成黑屏
+        let headers: [String: Any] = [
+            "User-Agent": WencaiClient.userAgent,
+            "Referer": WencaiClient.base + "/"
+        ]
+        let asset = AVURLAsset(url: link, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let item = AVPlayerItem(asset: asset)
         if let p = player {
             p.replaceCurrentItem(with: item)
             p.play()
@@ -1030,6 +1037,7 @@ struct DetailView: View {
         danmakus = []
         applyQuality()
         readFPS()
+        watchLoad(item: item, ep: ep, resume: resume)
 
         WatchStore.upsert(HistoryEntry(vodId: display.id,
                                        vodName: display.vod_name,
@@ -1049,9 +1057,42 @@ struct DetailView: View {
         }
     }
 
+    /// 盯着这一条流：8 秒还没 ready 就判定失败，自动往下一档（1080 → 720 → 480）换
+    private func watchLoad(item: AVPlayerItem, ep: Episode, resume: Double) {
+        loadWatch?.cancel()
+        loadWatch = Task { @MainActor in
+            let deadline = Date().addingTimeInterval(8)
+            while Date() < deadline {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                if Task.isCancelled { return }
+                if item.status == .readyToPlay { return }
+                if item.status == .failed {
+                    handleLoadFailure(item: item, ep: ep, resume: resume)
+                    return
+                }
+            }
+            if item.status != .readyToPlay, player?.currentItem === item {
+                handleLoadFailure(item: item, ep: ep, resume: resume)
+            }
+        }
+    }
+
+    private func handleLoadFailure(item: AVPlayerItem, ep: Episode, resume: Double) {
+        let reason = item.error?.localizedDescription ?? "这条流 8 秒没能出画面"
+        if lineIndex + 1 < lines.count {
+            let keep = max(resume, current)
+            lineIndex += 1
+            tipTitle = "正在换线路"
+            tip = "\((lines[max(lineIndex - 1, 0)].flag)) 播不出来，自动切到 \((lines[lineIndex].flag))"
+            Task { await start(at: ep, resume: keep) }
+        } else {
+            tipTitle = "播放失败"
+            tip = reason
+        }
+    }
+
     /// 播着视频（或停在全屏）就别让屏幕睡过去
-    private func refreshIdleTimer() {
-        UIApplication.shared.isIdleTimerDisabled = (player != nil && (playing || fullscreen))
+    private func refreshIdleTimer() {        UIApplication.shared.isIdleTimerDisabled = (player != nil && (playing || fullscreen))
     }
 
     /// 当前这一集在所选线路里的序号（从 1 开始），给弹幕匹配用
@@ -1131,6 +1172,10 @@ struct DetailView: View {
 
     private func makeComposition(_ avItem: AVPlayerItem) -> AVVideoComposition? {
         guard sharp || fps60 else { return nil }
+        // HLS 流挂 AVVideoComposition 会直接黑屏（AVAssetReader 读不了 m3u8），这里直接跳过
+        if let u = (avItem.asset as? AVURLAsset)?.url, u.pathExtension.lowercased() == "m3u8" {
+            return nil
+        }
         let useSharp = sharp
         let base = AVVideoComposition(asset: avItem.asset) { request in
             let original = request.sourceImage
