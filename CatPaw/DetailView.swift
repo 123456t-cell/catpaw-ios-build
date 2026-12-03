@@ -26,6 +26,7 @@ struct DetailView: View {
     @State private var starting = false
     @State private var diagDone = false
     @State private var deadLine: Int? = nil
+    @State private var probeURL: URL? = nil
     @State private var tip: String?
     @State private var toast: String?
     @State private var tipTitle = "播放失败"
@@ -206,8 +207,15 @@ struct DetailView: View {
         .onChange(of: fps60) { _ in applyQuality() }
         .onChange(of: playing) { _ in refreshIdleTimer() }
         .onChange(of: fullscreen) { _ in refreshIdleTimer() }
-        .alert(tipTitle, isPresented: .init(get: { tip != nil }, set: { if !$0 { tip = nil } })) {
-            Button("好", role: .cancel) { tip = nil }
+        .alert(tipTitle, isPresented: .init(get: { tip != nil }, set: { if !$0 { tip = nil; probeURL = nil } })) {
+            Button("好", role: .cancel) { tip = nil; probeURL = nil }
+            if let u = probeURL {
+                Button("用系统播放器试") {
+                    UIApplication.shared.open(u)
+                    tip = nil
+                    probeURL = nil
+                }
+            }
         } message: {
             Text(tip ?? "")
         }
@@ -264,7 +272,9 @@ struct DetailView: View {
             var s = "输出\(Int(ps.width))x\(Int(ps.height)) 视频轨\(vCount)"
             if let e = it.errorLog()?.events.last { s += " err\(e.errorStatusCode)" }
             diagDone = true
-            showToast("这条线路出不来画面（\(s)），已切下一条", sec: 12)
+            tipTitle = "这条线路出不来画面"
+            tip = "播放器没认出画面轨（\(s)）。点下面可以用系统播放器直接播这条地址，验证是 iOS 解不了这个封装，还是 App 的问题。"
+            probeURL = currentURL
             if lines.count > 1, let ep = currentEp {
                 deadLine = lineIndex
                 let next = (lineIndex + 1) % lines.count
