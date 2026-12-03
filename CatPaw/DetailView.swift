@@ -1003,7 +1003,9 @@ struct DetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(lines.indices, id: \.self) { i in
-                            ChipButton(title: lines[i].flag, active: i == lineIndex) {
+                            ChipButton(title: lines[i].flag.uppercased().contains("4K")
+                                       ? lines[i].flag + "（iOS 播不了）"
+                                       : lines[i].flag, active: i == lineIndex) {
                                 switchLine(to: i)
                             }
                         }
@@ -1080,6 +1082,10 @@ struct DetailView: View {
         // 先挑一条非 4K 的直接播；想看 4K 可以手动点，点了会真的去试
         if let p = lines.firstIndex(where: { !$0.flag.uppercased().contains("4K") }) {
             lineIndex = p
+        } else if !lines.isEmpty {
+            tipTitle = "这部片只有 4K 线路"
+            tip = "iOS 解不了 TS 封装的 HEVC 4K，这部片在这里可能没有能播的线路，安卓端可以。"
+            return
         }
         if let ep = resumeEp {
             await start(at: ep, resume: last?.progress ?? 0)
@@ -1090,6 +1096,13 @@ struct DetailView: View {
 
     private func switchLine(to i: Int) {
         guard i != lineIndex, i < lines.count else { return }
+        // 太奇内置 4K 是 TS 封装的 HEVC，iOS 的 AVPlayer 和系统播放器都只出声音不出画面
+        // （安卓 ExoPlayer 能播）。这里直接说清楚，不再让它黑屏十几秒
+        if lines[i].flag.uppercased().contains("4K") {
+            tipTitle = "这条 4K 在 iOS 上播不了"
+            tip = "系统播放器解不了这个 TS 封装的 HEVC 4K，只有声音没有画面，安卓端可以正常播。先用其它线路看吧。"
+            return
+        }
         lineIndex = i
         if let first = lines[i].episodes.first {
             Task { await start(at: first) }
